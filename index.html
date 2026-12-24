@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>마크 거래소</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#3f7d2c">
+<style>
+:root{--bg:#dfe5da;--card:#fff;--ink:#1f2a1c;--grass:#3f7d2c;--dirt:#6b4a2f;--gold:#f2c14e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,"Malgun Gothic",sans-serif}
+header{background:var(--grass);border-bottom:10px solid var(--dirt);color:#fff;padding:14px}
+.wrap{max-width:820px;margin:auto}
+header .wrap,.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+h1{margin:0;font-size:24px;flex:1}
+.money{background:var(--gold);color:var(--ink);padding:8px 12px;font-weight:800;border:3px solid var(--ink)}
+main{padding:14px}
+input,select,button{font:inherit;padding:8px 10px;border:2px solid var(--ink);background:#fff;color:var(--ink)}
+button{cursor:pointer;font-weight:700;box-shadow:inset -3px -3px #0003}
+button:focus-visible{outline:3px solid var(--gold)}
+button.on,.go{background:var(--grass);color:#fff}
+nav{margin-bottom:12px}
+.item{background:var(--card);border:2px solid var(--ink);padding:12px;margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.item div{flex:1;min-width:180px}
+.item small{display:block;opacity:.7}
+#msg{min-height:22px;font-weight:700;margin:6px 0}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <h1>⛏️ 마크 거래소</h1>
+  <b id="who"></b>
+  <button id="out" onclick="logout()">로그아웃</button>
+  <span class="money" id="money"></span>
+</div></header>
+<main class="wrap">
+  <nav class="row" id="nav"></nav>
+  <div id="msg" role="status"></div>
+  <div id="view"></div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const SB_URL='https://xdogeqstjvyidxvnpajr.supabase.co';
+const SB_KEY='sb_publishable_4bZNhON4gzZOt4gvYP70pA_i2ryj7Xx';
+const KEY='markMarket';
+const CATS=['광물','무기·도구','블록','음식','기타'];
+let db={me:'스티브',users:{'스티브':{m:0},'알렉스':{m:0}},
+  items:[{id:1,name:'다이아몬드',qty:5,price:300,cat:'광물',seller:'알렉스',state:'sale'}],log:[]};
+const FRESH=JSON.stringify({...db,users:{},items:[],me:''});db=JSON.parse(FRESH);
+const PIN='bjun2020'; // 제작자 비밀번호: 원하는 값으로 바꾸세요
+const PRICES={'다이아몬드':{cat:'광물',price:60},'철 주괴':{cat:'광물',price:10},'빵':{cat:'음식',price:3}};
+const RATE=10; // 대출 이자(%)
+let admin=false, pq='', pcatF='전체';
+let tab='시장', q='', cat='전체';
+const $=id=>document.getElementById(id);
+const esc=t=>String(t).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const me=()=>db.users[db.me];
+const say=t=>$('msg').textContent=t;
+const log=(who,t)=>db.log.unshift({who,t,d:new Date().toLocaleString('ko-KR')});
+const opts=(a,sel)=>a.map(x=>`<option ${x===sel?'selected':''}>${esc(x)}</option>`).join('');
+
+let sb, ver=-1, busy=false;
+// 서버 내용을 가져옵니다. 로그인한 사람(me)은 이 폰에만 저장해요.
+async function load(){
+  const {data,error}=await sb.from('market').select('data,ver').eq('id',1).single();
+  if(error){say('서버에 연결하지 못했어요: '+error.message);return null}
+  if(data.ver===ver)return false;
+  const me0=db.me;ver=data.ver;
+  db={...JSON.parse(FRESH),prices:{...PRICES},loans:[],buys:[],chats:[],...data.data,me:me0};
+  if(db.me&&!db.users[db.me]){db.me='';admin=false}
+  return true;
+}
+async function save(){
+  try{localStorage.setItem(KEY,db.me)}catch(e){}
+  render();
+  const {me:_,...shared}=db;
+  const {data,error}=await sb.from('market').update({data:shared,ver:ver+1}).eq('id',1).eq('ver',ver).select('ver');
+  if(!error&&data.length){ver++;return}
+  ver=-1;await load();render();say('저장하지 못했어요. 확인하고 다시 눌러 주세요.');
+}
+
+function render(){
+  const on=!!(db.users[db.me]&&db.users[db.me].pw);
+  $('money').hidden=$('out').hidden=!on;
+  $('who').textContent=on?db.me:'';
+  if(!on){
+    $('nav').innerHTML='';
+    $('view').innerHTML=`<div class="row"><input id="uname" placeholder="닉네임" maxlength="16" autocomplete="username"><input id="upw" type="password" placeholder="비밀번호 (4자 이상)" autocomplete="current-password"><button class="go" onclick="signIn()">로그인</button><button onclick="signUp()">계정 만들기</button></div>`;
+    return;
+  }
+  $('money').textContent=me().m.toLocaleString()+' 마크';
+  $('nav').innerHTML=['시장','대화','판매 등록','내 거래','지갑','은행','가격 설정'].map(t=>
+    `<button class="${t===tab?'on':''}" onclick="go('${t}')">${t}</button>`).join('');
+  const v=$('view');
+  if(tab==='대화'){
+    chatView(v);
+  }else if(tab==='시장'){
+    v.innerHTML=`<div class="row"><input id="q" placeholder="아이템 검색" value="${esc(q)}" oninput="q=this.value;list()">
+      <select aria-label="분류" onchange="cat=this.value;list()">${opts(['전체',...CATS],cat)}</select></div><div id="list"></div>`;
+    list();
+  }else if(tab==='판매 등록'){
+    v.innerHTML=`<div class="row"><select id="name" aria-label="아이템" onchange="pick()"><option value="">직접 입력 (자유 가격)</option>${Object.keys(db.prices).map(n=>`<option value="${esc(n)}">${esc(n)} (정가)</option>`).join('')}</select>
+      <span class="row" id="free"><input id="fname" placeholder="아이템 이름" maxlength="30"><input id="fprice" type="number" min="1" placeholder="총 가격(마크)"><select id="fcat" aria-label="분류">${opts(CATS)}</select></span>
+      <input id="qty" type="number" min="1" value="1" aria-label="개수" oninput="total()">
+      <b id="sum"></b><button class="go" onclick="sell()">등록하기</button></div>`;
+  }else if(tab==='은행'){
+    bank(v);
+  }else if(tab==='가격 설정'){
+    v.innerHTML=admin?`<div class="row"><input id="pname" placeholder="아이템 이름" maxlength="30">
+      <select id="pcat" aria-label="분류">${opts(CATS)}</select>
+      <input id="pper" type="number" min="1" placeholder="몇 개당">
+      <input id="pprice" type="number" min="1" placeholder="얼마(마크)">
+      <button class="go" onclick="setPrice()">저장하기</button></div><p>같은 이름으로 저장하면 가격이 바뀌어요. 제작자 모드에서는 시장의 판매글을 삭제할 수 있어요.</p><button onclick="admin=false;render()">제작자 모드 끄기</button><div class="row"><select id="gto" aria-label="지급할 플레이어">${opts(Object.keys(db.users),db.me)}</select><input id="gamt" type="number" min="1" placeholder="지급·회수할 마크"><button onclick="give()">마크 지급</button><button onclick="take()">마크 회수</button><button onclick="askKick()">탈퇴시키기</button></div>`
+      :`<div class="row"><input id="pin" type="password" placeholder="제작자 비밀번호"><button onclick="login()">들어가기</button></div>`;
+    v.innerHTML+=`<h3>가격표</h3><div class="row"><input id="pq" placeholder="가격 검색 (아이템 이름)" value="${esc(pq)}" oninput="pq=this.value;plist()">
+      <select aria-label="가격표 분류" onchange="pcatF=this.value;plist()">${opts(['전체',...CATS],pcatF)}</select></div><div id="plist"></div>`;
+    plist();
+  }else if(tab==='내 거래'){
+    const mine=db.items.filter(i=>i.seller===db.me||i.buyer===db.me).reverse();
+    v.innerHTML=mine.map(card).join('')||'<p>아직 거래가 없어요. 시장에서 사거나 아이템을 등록해 보세요.</p>';
+  }else{
+    const others=Object.keys(db.users).filter(u=>u!==db.me);
+    v.innerHTML=`<div class="row"><select id="to" aria-label="받는 사람">${opts(others)}</select>
+      <input id="amt" type="number" min="1" placeholder="보낼 마크"><button onclick="send()">송금하기</button></div>
+      <h3>내 기록</h3>`+db.log.filter(l=>l.who===db.me).map(l=>`<div class="item"><div>${esc(l.t)}<small>${l.d}</small></div></div>`).join('');
+  }
+}
+function card(i){
+  const state={sale:'판매 중',hold:'거래 중 (마크 보관)',done:'거래 완료'}[i.state];
+  let b='';
+  if(i.state==='sale') b=i.seller===db.me?`${Object.hasOwn(db.prices,i.name)?'':`<button onclick="changeMine(${i.id})">가격 수정</button>`}<button onclick="remove(${i.id})">등록 취소</button>`:`<button class="go" onclick="buy(${i.id})">${deal(i.id)?deal(i.id)+' 마크에 ':''}구매하기</button><button onclick="ask(${i.id})">대화·흥정</button>`;
+  if(i.state==='hold'&&i.buyer===db.me) b=`<button class="go" onclick="confirmGet(${i.id})">아이템 받았어요</button>`;
+  if(i.state==='hold'&&i.seller===db.me) b=`<button onclick="refund(${i.id})">거래 취소(환불)</button>`;
+  return `<div class="item"><div><b>${esc(i.name)} × ${i.qty}</b><small>${i.cat} / 판매자 ${esc(i.seller)}${i.buyer?' / 구매자 '+esc(i.buyer):''} / ${state}</small></div><b>${i.price.toLocaleString()} 마크</b>${b}${admin?`<button onclick="adminDel(${i.id})">삭제(제작자)</button>`:''}</div>`;
+}
+function list(){
+  const r=db.items.filter(i=>i.state==='sale'&&(cat==='전체'||i.cat===cat)&&i.name.includes(q.trim())).reverse();
+  $('list').innerHTML=r.map(card).join('')||'<p>조건에 맞는 아이템이 없어요.</p>';
+}
+const find=id=>db.items.find(i=>i.id===id);
+const int=id=>{const n=Number($(id).value);return Number.isInteger(n)&&n>0?n:0};
+function changeMine(id){
+  const v=prompt('새 총 가격(마크)',find(id).price);
+  if(v!==null)applyMine(id,Number(v));
+}
+function applyMine(id,a){
+  const i=find(id);
+  if(i.seller!==db.me||Object.hasOwn(db.prices,i.name))return say('수정할 수 없는 판매글이에요.');
+  if(!Number.isInteger(a)||a<1)return say('가격을 1 이상의 정수로 입력해 주세요.');
+  i.price=a;(db.chats||[]).forEach(c=>{if(c.item===id)delete c.deal});
+  say('가격을 수정했어요.');return save();
+}
+function askKick(){
+  const n=$('gto').value;
+  if(n===db.me)return say('본인은 탈퇴시킬 수 없어요. 목록에서 다른 사람을 골라 주세요.');
+  if(confirm(n+'님을 탈퇴시킬까요? 마크와 판매글이 지워지고 되돌릴 수 없어요.'))kick(n);
+}
+function kick(n){
+  if(!admin||n===db.me||!Object.hasOwn(db.users,n))return say('탈퇴시킬 수 없어요.');
+  db.items.forEach(i=>{
+    if(i.state!=='hold')return;
+    if(i.seller===n){db.users[i.buyer].m+=i.price;log(i.buyer,`${i.name} 판매자 탈퇴로 환불 +${i.price} 마크`)}
+    else if(i.buyer===n){i.price=i.list||i.price;i.state='sale';delete i.buyer}
+  });
+  db.items=db.items.filter(i=>i.seller!==n);
+  const ids=new Set(db.items.map(i=>i.id));
+  db.chats=(db.chats||[]).filter(c=>c.buyer!==n&&ids.has(c.item));
+  db.loans=db.loans.filter(l=>l.who!==n);db.buys=db.buys.filter(b=>b.who!==n);
+  db.log=db.log.filter(l=>l.who!==n);
+  delete db.users[n];say(n+'님을 탈퇴시켰어요.');return save();
+}
+function go(t){tab=t;cur=null;say('');render()}
+// 대화·흥정: 판매글 하나 + 구매 희망자 한 명 = 대화방 하나
+let cur=null;
+const room=(item,buyer)=>(db.chats||[]).find(c=>c.item===item&&c.buyer===buyer);
+const deal=id=>{const c=room(id,db.me);return c&&c.deal||0};
+function ask(id){tab='대화';cur={item:id,buyer:db.me};say('');render()}
+function openRoom(k){const c=db.chats[k];cur={item:c.item,buyer:c.buyer};say('');render()}
+function chatView(v){
+  if(!cur){
+    const r=(db.chats||[]).map((c,k)=>({c,k,i:find(c.item)})).filter(x=>x.i&&(admin||x.c.buyer===db.me||x.i.seller===db.me)).reverse();
+    v.innerHTML=r.map(({c,k,i})=>`<div class="item"><div><b>${esc(i.name)} × ${i.qty}</b><small>판매자 ${esc(i.seller)} / 구매 희망 ${esc(c.buyer)} / ${esc(c.msgs.at(-1).t)}</small></div><button onclick="openRoom(${k})">열기</button></div>`).join('')||'<p>아직 대화가 없어요. 시장에서 "대화·흥정"을 눌러 보세요.</p>';
+    return;
+  }
+  const i=find(cur.item);
+  if(!i){v.innerHTML='<p>삭제된 판매글이에요.</p>';return}
+  const mine=cur.buyer===db.me||i.seller===db.me;
+  v.innerHTML=`<button onclick="go('대화')">← 목록</button><div id="talk"></div>`+(mine?`<div class="row"><input id="ct" placeholder="메시지" maxlength="100"><button class="go" onclick="sendChat()">보내기</button></div>`
+    +(i.state==='sale'?`<div class="row"><input id="co" type="number" min="1" placeholder="제안할 총 가격"><button onclick="offer()">가격 제안</button></div>`:''):'');
+  talk();
+}
+function talk(){
+  const i=cur&&find(cur.item);if(!i||!$('talk'))return;
+  const c=room(cur.item,cur.buyer),last=c?c.msgs.map(m=>!!m.offer).lastIndexOf(true):-1;
+  $('talk').innerHTML=`<p><b>${esc(i.name)} × ${i.qty}</b> / ${i.price.toLocaleString()} 마크${c&&c.deal?` / <b>합의 ${c.deal} 마크</b>`:''}</p>`
+   +(c?c.msgs.map((m,n)=>`<div class="item"><div><small>${esc(m.from)}</small>${esc(m.t)}</div>${n===last&&!c.deal&&i.state==='sale'&&m.from!==db.me&&(db.me===i.seller||db.me===c.buyer)?'<button class="go" onclick="accept()">수락</button>':''}</div>`).join(''):'<p>첫 메시지를 보내 보세요.</p>')
+   +(c&&c.deal&&i.state==='sale'&&db.me===c.buyer?`<button class="go" onclick="buy(${i.id})">${c.deal} 마크에 구매하기</button>`:'');
+}
+function post(t,extra){
+  let c=room(cur.item,cur.buyer);
+  if(!c)db.chats.push(c={item:cur.item,buyer:cur.buyer,msgs:[]});
+  c.msgs.push({from:db.me,t,...extra});c.msgs=c.msgs.slice(-50);return c;
+}
+function sendChat(){
+  const t=$('ct').value.trim();
+  if(!t||!find(cur.item))return;
+  post(t);say('');return save();
+}
+function offer(){
+  const a=int('co'),i=find(cur.item);
+  if(!a||!i||i.state!=='sale')return say('제안할 가격을 입력해 주세요.');
+  delete post(`💰 ${a} 마크 어때요?`,{offer:a}).deal;say('가격을 제안했어요.');return save();
+}
+function accept(){
+  const i=find(cur.item),c=room(cur.item,cur.buyer),m=c&&[...c.msgs].reverse().find(x=>x.offer);
+  if(!i||i.state!=='sale'||!m||m.from===db.me)return say('수락할 제안이 없어요.');
+  c.deal=m.offer;post(`✅ ${m.offer} 마크에 합의했어요.`);say('합의했어요. 구매자가 구매 버튼을 누르면 돼요.');return save();
+}
+// 연습용 암호화입니다. 실제 서비스는 서버에서 처리해야 해요.
+const hash=t=>{let h=2166136261;for(const c of t){h^=c.codePointAt(0);h=Math.imul(h,16777619)}return String(h>>>0)};
+function enter(n,msg){db.me=n;tab='시장';admin=false;say(msg);return save()}
+function signUp(){
+  const n=$('uname').value.trim(),pw=$('upw').value;
+  if(!n||n==='__proto__'||pw.length<4)return say('닉네임과 4자 이상의 비밀번호를 입력해 주세요.');
+  const old=Object.hasOwn(db.users,n)?db.users[n]:null;
+  if(old&&old.pw)return say('이미 있는 닉네임이에요.');
+  db.users[n]={m:old?old.m:0,pw:hash(pw)};
+  return enter(n,n+'님, 가입을 환영해요.');
+}
+function signIn(){
+  const n=$('uname').value.trim(),u=Object.hasOwn(db.users,n)?db.users[n]:null;
+  if(!u||u.pw!==hash($('upw').value))return say('닉네임이나 비밀번호가 달라요.');
+  return enter(n,n+'님, 어서 오세요.');
+}
+function logout(){db.me='';admin=false;say('로그아웃했어요.');return save()}
+function pick(){
+  const p=db.prices[$('name').value];
+  $('free').hidden=!!p;$('free').style.display=p?'none':'';
+  $('qty').value=p?p.per||1:1;total();
+}
+function total(){
+  const p=db.prices[$('name').value];
+  $('qty').step=$('qty').min=p?p.per||1:1;
+  if(!p)return $('sum').textContent='';
+  const per=p.per||1,n=int('qty');
+  $('sum').textContent=`${per}개당 ${p.price} 마크 / `+(n&&n%per===0?`총 ${(n/per*p.price).toLocaleString()} 마크`:`${per}개 단위로 입력`);
+}
+function sell(){
+  const sel=$('name').value,p=db.prices[sel],qty=int('qty'),name=p?sel:$('fname').value.trim();
+  if(!name||!qty)return say('아이템 이름과 개수를 입력해 주세요.');
+  if(!p&&Object.hasOwn(db.prices,name))return say('정가 아이템이에요. 목록에서 골라 주세요.');
+  const per=p?p.per||1:1;
+  if(qty%per)return say(`개수는 ${per}개 단위로 입력해 주세요.`);
+  const price=p?qty/per*p.price:int('fprice');
+  if(!price)return say('가격을 1 이상의 정수로 입력해 주세요.');
+  db.items.push({id:Date.now(),name,qty,price,cat:p?p.cat:$('fcat').value,seller:db.me,state:'sale'});
+  tab='시장';q='';cat='전체';say('등록했어요.');return save();
+}
+function bank(v){
+  const names=Object.keys(db.prices);
+  const mine=x=>admin||x.who===db.me;
+  const row=(t,b)=>`<div class="item"><div>${t}</div>${b}</div>`;
+  const st={wait:'승인 대기',open:'상환 중',done:'완료',no:'거절됨'};
+  const loans=db.loans.filter(mine).reverse().map(l=>row(`<b>${esc(l.who)}</b> 대출 ${l.amt} 마크<small>${st[l.state]}${l.state==='open'?` / 남은 빚 ${l.due} 마크`:''}</small>`,
+    l.state==='wait'&&admin?`<button class="go" onclick="loanAct(${l.id},true)">승인</button><button onclick="loanAct(${l.id},false)">거절</button>`:
+    l.state==='open'&&l.who===db.me?`<input id="pay" type="number" min="1" placeholder="갚을 마크"><button class="go" onclick="repay(${l.id})">갚기</button>`:'')).join('');
+  const buys=db.buys.filter(mine).reverse().map(b=>row(`<b>${esc(b.who)}</b> ${esc(b.name)} × ${b.qty}<small>${st[b.state]} / 매입가 ${b.price} 마크</small>`,
+    b.state==='wait'&&admin?`<button class="go" onclick="buyAct(${b.id},true)">아이템 받고 지급</button><button onclick="buyAct(${b.id},false)">거절</button>`:'')).join('');
+  v.innerHTML=(admin?'<p><b>은행 관리 중</b> (제작자)</p>':`<div class="row"><input id="pin" type="password" placeholder="제작자 비밀번호"><button onclick="login()">은행 관리</button></div>`)
+   +`<h3>대출 (이자 ${RATE}%)</h3><div class="row"><input id="lamt" type="number" min="1" placeholder="빌릴 마크"><button class="go" onclick="askLoan()">대출 신청</button></div>${loans}
+   <h3>은행 매입</h3>`+(names.length?`<div class="row"><select id="bname" aria-label="팔 아이템">${names.map(n=>`<option value="${esc(n)}">${esc(n)} (${db.prices[n].per||1}개당 ${db.prices[n].price} 마크)</option>`).join('')}</select><input id="bqty" type="number" min="1" placeholder="개수"><button class="go" onclick="askBuy()">매입 신청</button></div>`:'<p>매입하는 아이템이 아직 없어요.</p>')+buys;
+}
+function askLoan(){
+  const a=int('lamt');
+  if(!a)return say('빌릴 마크를 입력해 주세요.');
+  if(db.loans.some(l=>l.who===db.me&&(l.state==='wait'||l.state==='open')))return say('기존 대출을 먼저 끝내 주세요.');
+  db.loans.push({id:Date.now(),who:db.me,amt:a,due:Math.ceil(a*(100+RATE)/100),state:'wait'});say('대출을 신청했어요.');return save();
+}
+function loanAct(id,ok){
+  const l=db.loans.find(x=>x.id===id);l.state=ok?'open':'no';
+  if(ok){db.users[l.who].m+=l.amt;log(l.who,`은행 대출 +${l.amt} 마크`)}
+  say(ok?'대출을 승인했어요.':'거절했어요.');return save();
+}
+function repay(id){
+  const l=db.loans.find(x=>x.id===id),a=Math.min(int('pay'),l.due);
+  if(!a||a>me().m)return say('갚을 금액(잔액 이하)을 확인해 주세요.');
+  me().m-=a;l.due-=a;if(!l.due)l.state='done';
+  log(db.me,`대출 상환 -${a} 마크`);say(l.due?'일부를 갚았어요.':'대출을 모두 갚았어요.');return save();
+}
+function askBuy(){
+  const name=$('bname').value,p=db.prices[name],qty=int('bqty'),per=p.per||1;
+  if(!qty||qty%per)return say(`개수는 ${per}개 단위로 입력해 주세요.`);
+  db.buys.push({id:Date.now(),who:db.me,name,qty,price:qty/per*p.price,state:'wait'});say('매입을 신청했어요. 게임에서 아이템을 제작자에게 전달해 주세요.');return save();
+}
+function buyAct(id,ok){
+  const b=db.buys.find(x=>x.id===id);b.state=ok?'done':'no';
+  if(ok){db.users[b.who].m+=b.price;log(b.who,`은행 매입 ${b.name} +${b.price} 마크`)}
+  say(ok?'마크를 지급했어요.':'거절했어요.');return save();
+}
+function login(){
+  if($('pin').value!==PIN)return say('비밀번호가 달라요.');
+  admin=true;say('');render();
+}
+function give(){
+  const to=$('gto').value,a=int('gamt');
+  if(!a)return say('지급할 마크를 입력해 주세요.');
+  db.users[to].m+=a;log(to,`제작자 지급 +${a} 마크`);say(to+'님에게 지급했어요.');return save();
+}
+function adminDel(id){
+  const i=find(id);
+  if(i.state==='hold'){db.users[i.buyer].m+=i.price;log(i.buyer,`${i.name} 판매글 삭제로 환불 +${i.price} 마크`)}
+  log(i.seller,`${i.name} 판매글이 제작자에 의해 삭제됨`);
+  db.items=db.items.filter(x=>x.id!==id);say('판매글을 삭제했어요.');return save();
+}
+function take(){
+  const to=$('gto').value,a=int('gamt');
+  if(!a||a>db.users[to].m)return say(`회수할 금액을 확인해 주세요. ${to}님 잔액: ${db.users[to].m} 마크`);
+  db.users[to].m-=a;log(to,`제작자 회수 -${a} 마크`);say(to+'님에게서 회수했어요.');return save();
+}
+function setPrice(){
+  const n=$('pname').value.trim(),price=int('pprice'),per=int('pper'),c=$('pcat').value;
+  if(!n||!price||!per||n==='__proto__')return say('이름, 개수, 가격을 모두 입력해 주세요.');
+  db.prices[n]={cat:c,price,per};
+  db.items.forEach(i=>{if(i.name===n&&i.state==='sale'){if(i.qty%per===0)i.price=i.qty/per*price;i.cat=c}});
+  say('가격을 저장했어요.');return save();
+}
+function plist(){
+  const r=Object.entries(db.prices).map(([n,p],k)=>({n,p,k}))
+    .filter(x=>(pcatF==='전체'||x.p.cat===pcatF)&&x.n.includes(pq.trim()));
+  $('plist').innerHTML=CATS.map(c=>{
+    const g=r.filter(x=>x.p.cat===c);
+    return g.length?`<h4>${c}</h4>`+g.map(({n,p,k})=>`<div class="item"><div><b>${esc(n)}</b></div><b>${p.per||1}개당 ${p.price.toLocaleString()} 마크</b>${admin?`<button onclick="editPrice(${k})">수정</button><button onclick="delPrice(${k})">삭제</button>`:''}</div>`).join(''):'';
+  }).join('')||'<p>조건에 맞는 가격이 없어요.</p>';
+}
+function editPrice(k){
+  const [n,p]=Object.entries(db.prices)[k];
+  $('pname').value=n;$('pcat').value=p.cat;$('pper').value=p.per||1;$('pprice').value=p.price;
+  say(n+' 수정 중이에요. 값을 바꾸고 "저장하기"를 눌러 주세요.');
+  $('pprice').focus();
+}
+function delPrice(k){delete db.prices[Object.keys(db.prices)[k]];say('가격표에서 삭제했어요.');return save()}
+function remove(id){db.items=db.items.filter(i=>i.id!==id);say('등록을 취소했어요.');return save()}
+function buy(id){
+  const i=find(id);
+  const price=deal(id)||i.price;
+  if(me().m<price)return say('마크가 부족해요.');
+  i.list=i.price;i.price=price;me().m-=price;i.buyer=db.me;i.state='hold';
+  log(db.me,`${i.name} 구매, ${i.price} 마크 보관`);
+  say('게임에서 아이템을 받은 뒤 "내 거래"에서 확인해 주세요.');return save();
+}
+function confirmGet(id){
+  const i=find(id);i.state='done';db.users[i.seller].m+=i.price;
+  log(i.seller,`${i.name} 판매, +${i.price} 마크`);say('거래가 끝났어요.');return save();
+}
+function refund(id){
+  const i=find(id);db.users[i.buyer].m+=i.price;
+  log(i.buyer,`${i.name} 환불, +${i.price} 마크`);
+  const c=room(id,i.buyer);if(c)delete c.deal;i.price=i.list||i.price;i.state='sale';delete i.buyer;say('환불했어요.');return save();
+}
+function send(){
+  const to=$('to').value,a=int('amt');
+  if(!to||!a||a>me().m)return say('받는 사람과 금액(잔액 이하)을 확인해 주세요.');
+  me().m-=a;db.users[to].m+=a;
+  log(db.me,`${to}에게 ${a} 마크 송금`);log(to,`${db.me}에게서 ${a} 마크 받음`);
+  say('송금했어요.');return save();
+}
+// 버튼을 누르면 최신 내용을 먼저 받은 뒤 처리합니다.
+const st=(a,id,s)=>a.some(x=>x.id===id&&x.state===s);
+const CHECK={applyMine:id=>st(db.items,id,'sale'),buy:id=>st(db.items,id,'sale'),remove:id=>st(db.items,id,'sale'),confirmGet:id=>st(db.items,id,'hold'),
+  refund:id=>st(db.items,id,'hold'),adminDel:id=>!!find(id),repay:id=>st(db.loans,id,'open'),
+  loanAct:id=>st(db.loans,id,'wait'),buyAct:id=>st(db.buys,id,'wait')};
+['signUp','signIn','logout','sell','askLoan','loanAct','repay','askBuy','buyAct','give','take','adminDel','setPrice','remove','buy','confirmGet','refund','send','sendChat','offer','accept','applyMine','kick'].forEach(name=>{
+  const fn=window[name];
+  window[name]=async(...a)=>{
+    if(busy)return;busy=true;
+    try{
+      const changed=await load();
+      if(changed===null)return;
+      if(CHECK[name]&&!CHECK[name](...a)){render();say('이미 처리된 거래예요.')}
+      else{await fn(...a);if(changed&&ver>=0&&$('msg').textContent==='')render()}
+    }catch(e){say('오류가 났어요. 새로고침해 주세요.')}
+    finally{busy=false}
+  };
+});
+// 3초마다 새 내용 확인 (입력 중일 때는 기다려요)
+async function tick(){
+  const typing=[...document.querySelectorAll('#view input')].some(i=>i.id!=='q'&&i.id!=='pq'&&i.value!==i.defaultValue)
+    ||/INPUT|SELECT/.test(document.activeElement.tagName);
+  if(busy)return;
+  if(tab==='대화'&&cur){if(await load())talk();return}
+  if(!typing&&await load())render();
+}
+(async()=>{
+  if(!SB_URL.startsWith('https://'))return say('Supabase 주소와 키를 아직 넣지 않았어요.');
+  sb=supabase.createClient(SB_URL,SB_KEY);
+  try{db.me=localStorage.getItem(KEY)||''}catch(e){}
+  await load();render();setInterval(tick,3000);
+})();
+</script>
+</body>
+</html>
