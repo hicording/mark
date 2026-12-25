@@ -50,7 +50,7 @@ const CATS=['광물','무기·도구','블록','음식','기타'];
 let db={me:'스티브',users:{'스티브':{m:0},'알렉스':{m:0}},
   items:[{id:1,name:'다이아몬드',qty:5,price:300,cat:'광물',seller:'알렉스',state:'sale'}],log:[]};
 const FRESH=JSON.stringify({...db,users:{},items:[],me:''});db=JSON.parse(FRESH);
-const PIN='bjun2020'; // 제작자 비밀번호: 원하는 값으로 바꾸세요
+const PIN='taller'; // 제작자 비밀번호: 원하는 값으로 바꾸세요
 const PRICES={'다이아몬드':{cat:'광물',price:60},'철 주괴':{cat:'광물',price:10},'빵':{cat:'음식',price:3}};
 const RATE=10; // 대출 이자(%)
 let admin=false, pq='', pcatF='전체';
@@ -89,7 +89,7 @@ function render(){
   $('who').textContent=on?db.me:'';
   if(!on){
     $('nav').innerHTML='';
-    $('view').innerHTML=`<div class="row"><input id="uname" placeholder="닉네임" maxlength="16" autocomplete="username"><input id="upw" type="password" placeholder="비밀번호 (4자 이상)" autocomplete="current-password"><button class="go" onclick="signIn()">로그인</button><button onclick="signUp()">계정 만들기</button></div>`;
+    $('view').innerHTML=`<div class="row"><input id="uname" placeholder="닉네임" maxlength="16" autocomplete="username"><input id="upw" type="password" placeholder="비밀번호 (4자 이상)" autocomplete="current-password"><label><input type="checkbox" onchange="$('upw').type=this.checked?'text':'password'"> 비밀번호 보기</label><button class="go" onclick="signIn()">로그인</button><button onclick="signUp()">계정 만들기</button></div>`;
     return;
   }
   $('money').textContent=me().m.toLocaleString()+' 마크';
@@ -254,7 +254,7 @@ function delMsg(at,inHall){
 }
 // 끝난 거래만 지울 수 있어요. 내 화면에서만 사라져요.
 const ended=x=>x.who===db.me&&(x.state==='done'||x.state==='no');
-const over=(c,i)=>i.state==='done'||(i.state==='hold'&&i.seller!==c.buyer&&i.buyer!==c.buyer);
+const over=(c,i)=>c.closed||i.state==='done'||(i.state==='hold'&&i.seller!==c.buyer&&i.buyer!==c.buyer);
 function askOne(kind,id){if(confirm('이 내역을 삭제할까요?'))delOne(kind,id)}
 function delOne(kind,id){
   const hide=x=>x.hid=[...new Set([...(x.hid||[]),db.me])];
@@ -291,6 +291,18 @@ function resolve(id,back){
   }
   say('처리했어요.');return save();
 }
+const closed=()=>!!(cur&&(room(cur.item,cur.buyer)||{}).closed);
+function askClose(){if(confirm('대화를 끝낼까요? 합의한 가격은 취소돼요.'))closeTalk()}
+function closeTalk(){
+  const i=cur&&find(cur.item);
+  if(!i||(db.me!==cur.buyer&&db.me!==i.seller)||closed())return;
+  const c=post('🔚 대화를 끝냈어요.');c.closed=true;delete c.deal;say('대화를 끝냈어요.');return save();
+}
+function reopen(){
+  const i=cur&&find(cur.item),c=cur&&room(cur.item,cur.buyer);
+  if(!i||!c||(db.me!==cur.buyer&&db.me!==i.seller))return;
+  delete c.closed;post('대화를 다시 시작했어요.');say('');return save();
+}
 function go(t){tab=t;cur=null;say('');render()}
 // 대화·흥정: 판매글 하나 + 구매 희망자 한 명 = 대화방 하나
 let cur=null;
@@ -308,7 +320,7 @@ function chatView(v){
   const i=find(cur.item);
   if(!i){v.innerHTML='<p>삭제된 판매글이에요.</p>';return}
   const mine=cur.buyer===db.me||i.seller===db.me;
-  v.innerHTML=`<button onclick="go('대화')">← 목록</button><div id="talk"></div>`+(mine?`<div class="row"><input id="ct" placeholder="메시지" maxlength="100"><button class="go" onclick="sendChat()">보내기</button></div>`
+  v.innerHTML=`<button onclick="go('대화')">← 목록</button><div id="talk"></div>`+(mine&&closed()?`<p>끝난 대화예요. 목록에서 삭제할 수 있어요.</p><button onclick="reopen()">대화 다시 시작</button>`:mine?`<button onclick="askClose()">대화 끝내기</button><div class="row"><input id="ct" placeholder="메시지" maxlength="100"><button class="go" onclick="sendChat()">보내기</button></div>`
     +(i.state==='sale'||i.state==='want'?`<div class="row"><input id="co" type="number" min="1" placeholder="제안할 총 가격"><button onclick="offer()">가격 제안</button></div>`:''):'');
   talk();
 }
@@ -316,7 +328,7 @@ function talk(){
   const i=cur&&find(cur.item);if(!i||!$('talk'))return;
   const c=room(cur.item,cur.buyer),last=c?c.msgs.map(m=>!!m.offer).lastIndexOf(true):-1;
   $('talk').innerHTML=`<p><b>${esc(i.name)} × ${i.qty}</b> / ${i.price.toLocaleString()} 마크${c&&c.deal?` / <b>합의 ${c.deal} 마크</b>`:''}</p>`
-   +(c?c.msgs.map((m,n)=>`<div class="item"><div><small>${esc(m.from)}</small>${esc(m.t)}</div>${n===last&&!c.deal&&(i.state==='sale'||i.state==='want')&&m.from!==db.me&&(db.me===i.seller||db.me===c.buyer)?'<button class="go" onclick="accept()">수락</button>':''}${delBtn(m,false)}</div>`).join(''):'<p>첫 메시지를 보내 보세요.</p>')
+   +(c?c.msgs.map((m,n)=>`<div class="item"><div><small>${esc(m.from)}</small>${esc(m.t)}</div>${n===last&&!c.deal&&!c.closed&&(i.state==='sale'||i.state==='want')&&m.from!==db.me&&(db.me===i.seller||db.me===c.buyer)?'<button class="go" onclick="accept()">수락</button>':''}${delBtn(m,false)}</div>`).join(''):'<p>첫 메시지를 보내 보세요.</p>')
    +(c&&c.deal&&i.state==='want'&&db.me===c.buyer?`<button class="go" onclick="askFulfill(${i.id})">${c.deal} 마크에 팔기</button>`:'')
    +(c&&c.deal&&i.state==='sale'&&db.me===c.buyer?`<button class="go" onclick="buy(${i.id})">${c.deal} 마크에 구매하기</button>`:'');
 }
@@ -327,17 +339,17 @@ function post(t,extra){
 }
 function sendChat(){
   const t=$('ct').value.trim();
-  if(!t||!find(cur.item))return;
+  if(!t||!find(cur.item)||closed())return;
   post(t);say('');return save();
 }
 function offer(){
   const a=int('co'),i=find(cur.item);
-  if(!a||!i||!['sale','want'].includes(i.state))return say('제안할 가격을 입력해 주세요.');
+  if(!a||!i||closed()||!['sale','want'].includes(i.state))return say('제안할 가격을 입력해 주세요.');
   delete post(`💰 ${a} 마크 어때요?`,{offer:a}).deal;say('가격을 제안했어요.');return save();
 }
 function accept(){
   const i=find(cur.item),c=room(cur.item,cur.buyer),m=c&&[...c.msgs].reverse().find(x=>x.offer);
-  if(!i||!['sale','want'].includes(i.state)||!m||m.from===db.me)return say('수락할 제안이 없어요.');
+  if(!i||closed()||!['sale','want'].includes(i.state)||!m||m.from===db.me)return say('수락할 제안이 없어요.');
   c.deal=m.offer;post(`✅ ${m.offer} 마크에 합의했어요.`);say('합의했어요. 대화방의 거래 버튼을 누르면 돼요.');return save();
 }
 // 연습용 암호화입니다. 실제 서비스는 서버에서 처리해야 해요.
@@ -494,7 +506,7 @@ const st=(a,id,s)=>a.some(x=>x.id===id&&x.state===s);
 const CHECK={applyMine:id=>st(db.items,id,'sale'),buy:id=>st(db.items,id,'sale'),remove:id=>st(db.items,id,'sale'),confirmGet:id=>st(db.items,id,'hold'),
   refund:id=>st(db.items,id,'hold'),adminDel:id=>!!find(id),repay:id=>st(db.loans,id,'open'),
   loanAct:id=>st(db.loans,id,'wait'),buyAct:id=>st(db.buys,id,'wait')};
-['signUp','signIn','logout','sell','askLoan','loanAct','repay','askBuy','buyAct','give','take','adminDel','setPrice','remove','buy','confirmGet','refund','send','sendChat','offer','accept','applyMine','kick','addWant','dropWant','fulfill','sendHall','delLog','clearMine','delOne','delMsg','report','resolve'].forEach(name=>{
+['signUp','signIn','logout','sell','askLoan','loanAct','repay','askBuy','buyAct','give','take','adminDel','setPrice','remove','buy','confirmGet','refund','send','sendChat','offer','accept','applyMine','kick','addWant','dropWant','fulfill','sendHall','delLog','clearMine','delOne','delMsg','report','resolve','closeTalk','reopen'].forEach(name=>{
   const fn=window[name];
   window[name]=async(...a)=>{
     if(busy)return;busy=true;
@@ -512,7 +524,7 @@ async function tick(){
   const typing=[...document.querySelectorAll('#view input')].some(i=>i.id!=='q'&&i.id!=='pq'&&i.value!==i.defaultValue)
     ||/INPUT|SELECT/.test(document.activeElement.tagName);
   if(busy)return;
-  if(tab==='대화'){if(await load())cur?talk():hall();return}
+  if(tab==='대화'){const was=closed();if(await load())cur?(was===closed()?talk():render()):hall();return}
   if(!typing&&await load())render();
 }
 (async()=>{
