@@ -50,7 +50,7 @@ const CATS=['광물','무기·도구','블록','음식','기타'];
 let db={me:'스티브',users:{'스티브':{m:0},'알렉스':{m:0}},
   items:[{id:1,name:'다이아몬드',qty:5,price:300,cat:'광물',seller:'알렉스',state:'sale'}],log:[]};
 const FRESH=JSON.stringify({...db,users:{},items:[],me:''});db=JSON.parse(FRESH);
-const PIN='1234'; // 제작자 비밀번호: 원하는 값으로 바꾸세요
+const PIN='bjun2020'; // 제작자 비밀번호: 원하는 값으로 바꾸세요
 const PRICES={'다이아몬드':{cat:'광물',price:60},'철 주괴':{cat:'광물',price:10},'빵':{cat:'음식',price:3}};
 const RATE=10; // 대출 이자(%)
 let admin=false, pq='', pcatF='전체';
@@ -70,6 +70,7 @@ async function load(){
   if(data.ver===ver)return false;
   const me0=db.me;ver=data.ver;
   db={...JSON.parse(FRESH),prices:{...PRICES},loans:[],buys:[],chats:[],wants:[],hall:[],...data.data,me:me0};
+  prune();
   if(db.me&&!db.users[db.me]){db.me='';admin=false}
   return true;
 }
@@ -105,8 +106,8 @@ function render(){
     list();
   }else if(tab==='판매 등록'){
     v.innerHTML=`<div class="row"><select id="name" aria-label="아이템" onchange="pick()"><option value="">직접 입력 (자유 가격)</option>${Object.keys(db.prices).map(n=>`<option value="${esc(n)}">${esc(n)} (정가)</option>`).join('')}</select>
-      <span class="row" id="free"><input id="fname" placeholder="아이템 이름" maxlength="30"><input id="fprice" type="number" min="1" placeholder="총 가격(마크)"><select id="fcat" aria-label="분류">${opts(CATS)}</select></span>
       <input id="qty" type="number" min="1" value="1" aria-label="개수" oninput="total()">
+      <span class="row" id="free"><input id="fname" placeholder="아이템 이름" maxlength="30"><input id="fprice" type="number" min="1" placeholder="총 가격(마크)"><select id="fcat" aria-label="분류">${opts(CATS)}</select></span>
       <b id="sum"></b><button class="go" onclick="sell()">등록하기</button></div>`;
   }else if(tab==='은행'){
     bank(v);
@@ -121,21 +122,21 @@ function render(){
       <select aria-label="가격표 분류" onchange="pcatF=this.value;plist()">${opts(['전체',...CATS],pcatF)}</select></div><div id="plist"></div>`;
     plist();
   }else if(tab==='내 거래'){
-    const mine=db.items.filter(i=>i.seller===db.me||i.buyer===db.me).reverse();
-    v.innerHTML=mine.map(card).join('')||'<p>아직 거래가 없어요. 시장에서 사거나 아이템을 등록해 보세요.</p>';
+    const mine=db.items.filter(i=>(i.seller===db.me||i.buyer===db.me)&&!(i.hid||[]).includes(db.me)).reverse();
+    v.innerHTML=mine.map(i=>card(i)+(i.state==='done'?`<button onclick="askOne('item',${i.id})">↑ 이 거래 내역 삭제</button>`:'')).join('')||'<p>아직 거래가 없어요. 시장에서 사거나 아이템을 등록해 보세요.</p>';
   }else{
     const others=Object.keys(db.users).filter(u=>u!==db.me);
     v.innerHTML=`<div class="row"><select id="to" aria-label="받는 사람">${opts(others)}</select>
-      <input id="amt" type="number" min="1" placeholder="보낼 마크"><button onclick="send()">송금하기</button></div>
-      <h3>내 기록</h3>`+db.log.filter(l=>l.who===db.me).map(l=>`<div class="item"><div>${esc(l.t)}<small>${l.d}</small></div></div>`).join('');
+      <input id="amt" type="number" min="1" placeholder="보낼 마크"><button onclick="askSend()">송금하기</button></div>
+      <h3>내 기록</h3><button onclick="askClear()">끝난 내역 모두 삭제</button>`+db.log.filter(l=>l.who===db.me).map((l,k,a)=>`<div class="item"><div>${esc(l.t)}<small>${l.d}</small></div><button onclick="delLog(${a.length-1-k})">삭제</button></div>`).join('');
   }
 }
 function card(i){
   const state={sale:'판매 중',hold:'거래 중 (마크 보관)',done:'거래 완료'}[i.state];
   let b='';
   if(i.state==='sale') b=i.seller===db.me?`${Object.hasOwn(db.prices,i.name)?'':`<button onclick="changeMine(${i.id})">가격 수정</button>`}<button onclick="remove(${i.id})">등록 취소</button>`:`<button class="go" onclick="buy(${i.id})">${deal(i.id)?deal(i.id)+' 마크에 ':''}구매하기</button><button onclick="ask(${i.id})">대화·흥정</button>`;
-  if(i.state==='hold'&&i.buyer===db.me) b=`<button class="go" onclick="confirmGet(${i.id})">아이템 받았어요</button>`;
-  if(i.state==='hold'&&i.seller===db.me) b=`<button onclick="refund(${i.id})">거래 취소(환불)</button>`;
+  if(i.state==='hold'&&i.buyer===db.me) b=`<button class="go" onclick="confirmGet(${i.id})">아이템 받았어요</button>`+(i.report?'<b> 신고 접수됨</b>':`<button onclick="askReport(${i.id})">못 받았어요(신고)</button>`);
+  if(i.state==='hold'&&i.seller===db.me) b=`<button onclick="refund(${i.id})">거래 취소(환불)</button>`+(i.report?'<b> 구매자가 못 받았다고 신고했어요</b>':'');
   return `<div class="item"><div><b>${esc(i.name)} × ${i.qty}</b><small>${i.cat} / 판매자 ${esc(i.seller)}${i.buyer?' / 구매자 '+esc(i.buyer):''} / ${state}</small></div><b>${i.price.toLocaleString()} 마크</b>${b}${admin?`<button onclick="adminDel(${i.id})">삭제(제작자)</button>`:''}</div>`;
 }
 function list(){
@@ -165,7 +166,7 @@ function kick(n){
   db.items.forEach(i=>{
     if(i.state!=='hold')return;
     if(i.seller===n){db.users[i.buyer].m+=i.price;log(i.buyer,`${i.name} 판매자 탈퇴로 환불 +${i.price} 마크`)}
-    else if(i.buyer===n){i.price=i.list||i.price;i.state='sale';delete i.buyer}
+    else if(i.buyer===n){i.price=i.list||i.price;i.state='sale';delete i.buyer;delete i.report}
   });
   db.items=db.items.filter(i=>i.seller!==n);
   db.wants=(db.wants||[]).filter(w=>w.seller!==n);db.hall=(db.hall||[]).filter(m=>m.from!==n);
@@ -176,12 +177,22 @@ function kick(n){
   delete db.users[n];say(n+'님을 탈퇴시켰어요.');return save();
 }
 function wantView(v){
-  v.innerHTML=`<h3>삽니다 글 쓰기</h3><div class="row"><input id="wn" placeholder="아이템 이름" maxlength="30"><input id="wq" type="number" min="1" placeholder="개수"><input id="wp" type="number" min="1" placeholder="총 가격(마크)"><button class="go" onclick="addWant()">올리기</button></div>`
-   +((db.wants||[]).slice().reverse().map(w=>`<div class="item"><div><b>${esc(w.name)} × ${w.qty}</b><small>${esc(w.seller)}님이 ${w.price} 마크에 구해요</small></div>`
+  v.innerHTML=`<h3>삽니다 글 쓰기</h3><div class="row"><input id="wn" placeholder="아이템 이름" maxlength="30" list="wl" oninput="wantFill()"><datalist id="wl">${Object.keys(db.prices).map(n=>`<option value="${esc(n)}">`).join('')}</datalist><input id="wq" type="number" min="1" placeholder="개수" oninput="wantFill()"><input id="wp" type="number" min="1" placeholder="총 가격(마크)"><button class="go" onclick="addWant()">올리기</button></div><p id="winfo"></p>`
+   +((db.wants||[]).slice().reverse().map(w=>`<div class="item"><div><b>${esc(w.name)} × ${w.qty}</b><small>${esc(w.seller)}님이 ${w.price} 마크에 구해요${fixed(w.name)?' (정가)':''}</small></div>`
      +(w.seller===db.me||admin?`<button onclick="dropWant(${w.id})">글 삭제</button>`:`<button class="go" onclick="askFulfill(${w.id})">팔게요</button><button onclick="ask(${w.id})">대화·흥정</button>`)+'</div>').join('')||'<p>아직 구매 글이 없어요.</p>');
 }
+const fixed=n=>Object.hasOwn(db.prices,n)?db.prices[n]:null;
+function wantFill(){
+  const p=fixed($('wn').value.trim()),q=int('wq')||0,per=p&&(p.per||1);
+  $('wp').readOnly=!!p;
+  if(p)$('wp').value=q&&q%per===0?q/per*p.price:'';
+  else if($('winfo').textContent)$('wp').value='';
+  $('winfo').textContent=p?`정가: ${per}개당 ${p.price} 마크 (${per}개 단위로 입력)`:'';
+}
 function addWant(){
-  const name=$('wn').value.trim(),qty=int('wq'),price=int('wp');
+  const name=$('wn').value.trim(),qty=int('wq'),p=fixed(name),per=p&&(p.per||1);
+  if(p&&(!qty||qty%per))return say(`정가 아이템은 ${per}개 단위로 입력해 주세요.`);
+  const price=p?qty/per*p.price:int('wp');
   if(!db.users[db.me]||!name||!qty||!price)return say('아이템 이름, 개수, 가격을 모두 입력해 주세요.');
   db.wants.push({id:Date.now(),seller:db.me,name,qty,price,state:'want'});say('구매 글을 올렸어요.');return save();
 }
@@ -207,10 +218,78 @@ function fulfill(id,price){
 function sendHall(){
   const t=$('hm').value.trim();
   if(!t||!db.users[db.me])return;
-  db.hall=[...db.hall,{from:db.me,t}].slice(-50);say('');return save();
+  db.hall=[...db.hall,{from:db.me,t,at:Date.now()}].slice(-50);say('');return save();
 }
 function hall(){
-  if($('hall'))$('hall').innerHTML=(db.hall||[]).slice(-15).map(m=>`<div class="item"><div><small>${esc(m.from)}</small>${esc(m.t)}</div></div>`).join('')||'<p>첫 인사를 남겨 보세요.</p>';
+  if($('hall'))$('hall').innerHTML=(db.hall||[]).slice(-15).map(m=>`<div class="item"><div><small>${esc(m.from)}</small>${esc(m.t)}</div>${delBtn(m,true)}</div>`).join('')||'<p>첫 인사를 남겨 보세요.</p>';
+}
+function delLog(n){
+  const a=db.log.filter(l=>l.who===db.me),l=a[a.length-1-n];
+  if(!l)return;
+  db.log=db.log.filter(x=>x!==l);say('삭제했어요.');return save();
+}
+function askClear(){if(confirm('끝난 거래와 내 기록을 모두 삭제할까요? 되돌릴 수 없어요.'))clearMine()}
+function clearMine(){
+  if(!db.users[db.me])return;
+  db.items.forEach(i=>{if(i.state==='done'&&(i.seller===db.me||i.buyer===db.me))i.hid=[...new Set([...(i.hid||[]),db.me])]});
+  const keep=x=>!(x.who===db.me&&(x.state==='done'||x.state==='no'));
+  db.loans=db.loans.filter(keep);db.buys=db.buys.filter(keep);
+  db.log=db.log.filter(l=>l.who!==db.me);
+  say('끝난 내역을 삭제했어요.');return save();
+}
+// 메시지는 7일이 지나면 지워져요. 날짜가 없는 예전 메시지는 12월 25일 것으로 봐요.
+function prune(){
+  const old=Date.now()-7*24*60*60*1000;
+  const fresh=a=>a.filter(m=>(m.at=m.at||Date.parse('2026-12-25T00:00:00+09:00'))>old);
+  db.hall=fresh(db.hall||[]);(db.chats||[]).forEach(c=>c.msgs=fresh(c.msgs));
+}
+const delBtn=(m,inHall)=>m.from===db.me||admin?`<button onclick="askDel(${m.at},${inHall})">삭제</button>`:'';
+function askDel(at,inHall){if(confirm('이 메시지를 삭제할까요?'))delMsg(at,inHall)}
+function delMsg(at,inHall){
+  const c=inHall?null:cur&&room(cur.item,cur.buyer);
+  const list=inHall?db.hall:c&&c.msgs,m=list&&list.find(x=>x.at===at&&(x.from===db.me||admin));
+  if(!m)return say('삭제할 수 없는 메시지예요.');
+  if(inHall)db.hall=list.filter(x=>x!==m);else c.msgs=list.filter(x=>x!==m);
+  say('메시지를 삭제했어요.');return save();
+}
+// 끝난 거래만 지울 수 있어요. 내 화면에서만 사라져요.
+const ended=x=>x.who===db.me&&(x.state==='done'||x.state==='no');
+const over=(c,i)=>i.state==='done'||(i.state==='hold'&&i.seller!==c.buyer&&i.buyer!==c.buyer);
+function askOne(kind,id){if(confirm('이 내역을 삭제할까요?'))delOne(kind,id)}
+function delOne(kind,id){
+  const hide=x=>x.hid=[...new Set([...(x.hid||[]),db.me])];
+  if(!db.users[db.me])return;
+  if(kind==='item'){const i=db.items.find(x=>x.id===id);if(!i||i.state!=='done')return;hide(i)}
+  else if(kind==='room'){const c=db.chats[id],i=c&&find(c.item);if(!i||!over(c,i))return;hide(c)}
+  else{const key=kind==='loan'?'loans':'buys';db[key]=db[key].filter(x=>!(x.id===id&&ended(x)))}
+  say('삭제했어요.');return save();
+}
+function askSend(){
+  const to=$('to').value,a=int('amt');
+  if(!to||!a)return say('받는 사람과 마크를 입력해 주세요.');
+  if(confirm(`${to}님에게 ${a} 마크를 보낼까요? 보내면 취소할 수 없어요.`))send();
+}
+function reports(){
+  return '<h3>못 받았다는 신고</h3>'+(db.items.filter(i=>i.state==='hold'&&i.report).map(i=>`<div class="item"><div><b>${esc(i.name)} × ${i.qty}</b><small>구매 ${esc(i.buyer)} / 판매 ${esc(i.seller)} / ${i.price} 마크</small></div><button onclick="askResolve(${i.id},true)">구매자에게 환불</button><button onclick="askResolve(${i.id},false)">판매자에게 지급</button></div>`).join('')||'<p>신고가 없어요.</p>');
+}
+function askReport(id){if(confirm('아이템을 못 받았다고 제작자에게 신고할까요?'))report(id)}
+function report(id){
+  const i=find(id);
+  if(!i||i.state!=='hold'||i.buyer!==db.me)return say('신고할 수 없는 거래예요.');
+  i.report=true;say('신고했어요. 제작자가 확인할 거예요.');return save();
+}
+function askResolve(id,back){if(confirm(back?'구매자에게 마크를 돌려줄까요?':'판매자에게 마크를 지급할까요?'))resolve(id,back)}
+function resolve(id,back){
+  const i=find(id);
+  if(!admin||!i||i.state!=='hold'||!i.report)return say('이미 처리된 거래예요.');
+  delete i.report;
+  if(back){
+    db.users[i.buyer].m+=i.price;log(i.buyer,`${i.name} 신고 처리: 환불 +${i.price} 마크`);log(i.seller,`${i.name} 거래가 취소됐어요`);
+    const c=room(id,i.buyer);if(c)delete c.deal;i.price=i.list||i.price;i.state='sale';delete i.buyer;
+  }else{
+    db.users[i.seller].m+=i.price;i.state='done';log(i.seller,`${i.name} 신고 처리: 지급 +${i.price} 마크`);log(i.buyer,`${i.name} 마크가 판매자에게 지급됐어요`);
+  }
+  say('처리했어요.');return save();
 }
 function go(t){tab=t;cur=null;say('');render()}
 // 대화·흥정: 판매글 하나 + 구매 희망자 한 명 = 대화방 하나
@@ -221,8 +300,8 @@ function ask(id){tab='대화';cur={item:id,buyer:db.me};say('');render()}
 function openRoom(k){const c=db.chats[k];cur={item:c.item,buyer:c.buyer};say('');render()}
 function chatView(v){
   if(!cur){
-    const r=(db.chats||[]).map((c,k)=>({c,k,i:find(c.item)})).filter(x=>x.i&&(admin||x.c.buyer===db.me||x.i.seller===db.me)).reverse();
-    v.innerHTML=`<h3>전체 대화방</h3><div id="hall"></div><div class="row"><input id="hm" placeholder="모두에게 메시지" maxlength="100"><button class="go" onclick="sendHall()">보내기</button></div><h3>1:1 대화</h3>`+(r.map(({c,k,i})=>`<div class="item"><div><b>${esc(i.name)} × ${i.qty}</b><small>${i.state==='want'?'[삽니다] ':''}${esc(i.seller)} ↔ ${esc(c.buyer)} / ${esc(c.msgs.at(-1).t)}</small></div><button onclick="openRoom(${k})">열기</button></div>`).join('')||'<p>아직 1:1 대화가 없어요. 글에서 "대화·흥정"을 눌러 보세요.</p>');
+    const r=(db.chats||[]).map((c,k)=>({c,k,i:find(c.item)})).filter(x=>x.i&&(x.c.msgs.length||x.c.deal)&&!(x.c.hid||[]).includes(db.me)&&(admin||x.c.buyer===db.me||x.i.seller===db.me)).reverse();
+    v.innerHTML=`<h3>전체 대화방</h3><div id="hall"></div><div class="row"><input id="hm" placeholder="모두에게 메시지" maxlength="100"><button class="go" onclick="sendHall()">보내기</button></div><h3>1:1 대화</h3>`+(r.map(({c,k,i})=>`<div class="item"><div><b>${esc(i.name)} × ${i.qty}</b><small>${i.state==='want'?'[삽니다] ':''}${esc(i.seller)} ↔ ${esc(c.buyer)} / ${esc((c.msgs.at(-1)||{t:'합의됨'}).t)}</small></div><button onclick="openRoom(${k})">열기</button>${over(c,i)?`<button onclick="askOne('room',${k})">삭제</button>`:''}</div>`).join('')||'<p>아직 1:1 대화가 없어요. 글에서 "대화·흥정"을 눌러 보세요.</p>');
     hall();
     return;
   }
@@ -237,14 +316,14 @@ function talk(){
   const i=cur&&find(cur.item);if(!i||!$('talk'))return;
   const c=room(cur.item,cur.buyer),last=c?c.msgs.map(m=>!!m.offer).lastIndexOf(true):-1;
   $('talk').innerHTML=`<p><b>${esc(i.name)} × ${i.qty}</b> / ${i.price.toLocaleString()} 마크${c&&c.deal?` / <b>합의 ${c.deal} 마크</b>`:''}</p>`
-   +(c?c.msgs.map((m,n)=>`<div class="item"><div><small>${esc(m.from)}</small>${esc(m.t)}</div>${n===last&&!c.deal&&(i.state==='sale'||i.state==='want')&&m.from!==db.me&&(db.me===i.seller||db.me===c.buyer)?'<button class="go" onclick="accept()">수락</button>':''}</div>`).join(''):'<p>첫 메시지를 보내 보세요.</p>')
+   +(c?c.msgs.map((m,n)=>`<div class="item"><div><small>${esc(m.from)}</small>${esc(m.t)}</div>${n===last&&!c.deal&&(i.state==='sale'||i.state==='want')&&m.from!==db.me&&(db.me===i.seller||db.me===c.buyer)?'<button class="go" onclick="accept()">수락</button>':''}${delBtn(m,false)}</div>`).join(''):'<p>첫 메시지를 보내 보세요.</p>')
    +(c&&c.deal&&i.state==='want'&&db.me===c.buyer?`<button class="go" onclick="askFulfill(${i.id})">${c.deal} 마크에 팔기</button>`:'')
    +(c&&c.deal&&i.state==='sale'&&db.me===c.buyer?`<button class="go" onclick="buy(${i.id})">${c.deal} 마크에 구매하기</button>`:'');
 }
 function post(t,extra){
   let c=room(cur.item,cur.buyer);
   if(!c)db.chats.push(c={item:cur.item,buyer:cur.buyer,msgs:[]});
-  c.msgs.push({from:db.me,t,...extra});c.msgs=c.msgs.slice(-50);return c;
+  delete c.hid;c.msgs.push({from:db.me,t,at:Date.now(),...extra});c.msgs=c.msgs.slice(-50);return c;
 }
 function sendChat(){
   const t=$('ct').value.trim();
@@ -308,12 +387,12 @@ function bank(v){
   const st={wait:'승인 대기',open:'상환 중',done:'완료',no:'거절됨'};
   const loans=db.loans.filter(mine).reverse().map(l=>row(`<b>${esc(l.who)}</b> 대출 ${l.amt} 마크<small>${st[l.state]}${l.state==='open'?` / 남은 빚 ${l.due} 마크`:''}</small>`,
     l.state==='wait'&&admin?`<button class="go" onclick="loanAct(${l.id},true)">승인</button><button onclick="loanAct(${l.id},false)">거절</button>`:
-    l.state==='open'&&l.who===db.me?`<input id="pay" type="number" min="1" placeholder="갚을 마크"><button class="go" onclick="repay(${l.id})">갚기</button>`:'')).join('');
+    l.state==='open'&&l.who===db.me?`<input id="pay" type="number" min="1" placeholder="갚을 마크"><button class="go" onclick="repay(${l.id})">갚기</button>`:ended(l)?`<button onclick="askOne('loan',${l.id})">삭제</button>`:'')).join('');
   const buys=db.buys.filter(mine).reverse().map(b=>row(`<b>${esc(b.who)}</b> ${esc(b.name)} × ${b.qty}<small>${st[b.state]} / 매입가 ${b.price} 마크</small>`,
-    b.state==='wait'&&admin?`<button class="go" onclick="buyAct(${b.id},true)">아이템 받고 지급</button><button onclick="buyAct(${b.id},false)">거절</button>`:'')).join('');
+    b.state==='wait'&&admin?`<button class="go" onclick="buyAct(${b.id},true)">아이템 받고 지급</button><button onclick="buyAct(${b.id},false)">거절</button>`:ended(b)?`<button onclick="askOne('buy',${b.id})">삭제</button>`:'')).join('');
   v.innerHTML=(admin?'<p><b>은행 관리 중</b> (제작자)</p>':`<div class="row"><input id="pin" type="password" placeholder="제작자 비밀번호"><button onclick="login()">은행 관리</button></div>`)
-   +`<h3>대출 (이자 ${RATE}%)</h3><div class="row"><input id="lamt" type="number" min="1" placeholder="빌릴 마크"><button class="go" onclick="askLoan()">대출 신청</button></div>${loans}
-   <h3>은행 매입</h3>`+(names.length?`<div class="row"><select id="bname" aria-label="팔 아이템">${names.map(n=>`<option value="${esc(n)}">${esc(n)} (${db.prices[n].per||1}개당 ${db.prices[n].price} 마크)</option>`).join('')}</select><input id="bqty" type="number" min="1" placeholder="개수"><button class="go" onclick="askBuy()">매입 신청</button></div>`:'<p>매입하는 아이템이 아직 없어요.</p>')+buys;
+   +(admin?reports():'')+`<h3>대출 (이자 ${RATE}%)</h3><div class="row"><input id="lamt" type="number" min="1" placeholder="빌릴 마크"><button class="go" onclick="askLoan()">대출 신청</button></div>${loans}
+   <h3>은행 매입 (수수료 10%)</h3>`+(names.length?`<div class="row"><select id="bname" aria-label="팔 아이템">${names.map(n=>`<option value="${esc(n)}">${esc(n)} (${db.prices[n].per||1}개당 ${db.prices[n].price} 마크)</option>`).join('')}</select><input id="bqty" type="number" min="1" placeholder="개수"><button class="go" onclick="askBuy()">매입 신청</button></div>`:'<p>매입하는 아이템이 아직 없어요.</p>')+buys;
 }
 function askLoan(){
   const a=int('lamt');
@@ -335,7 +414,7 @@ function repay(id){
 function askBuy(){
   const name=$('bname').value,p=db.prices[name],qty=int('bqty'),per=p.per||1;
   if(!qty||qty%per)return say(`개수는 ${per}개 단위로 입력해 주세요.`);
-  db.buys.push({id:Date.now(),who:db.me,name,qty,price:qty/per*p.price,state:'wait'});say('매입을 신청했어요. 게임에서 아이템을 제작자에게 전달해 주세요.');return save();
+  db.buys.push({id:Date.now(),who:db.me,name,qty,price:Math.round(qty/per*p.price*9/10),state:'wait'});say('매입을 신청했어요. 게임에서 아이템을 제작자에게 전달해 주세요.');return save();
 }
 function buyAct(id,ok){
   const b=db.buys.find(x=>x.id===id);b.state=ok?'done':'no';
@@ -367,6 +446,7 @@ function setPrice(){
   if(!n||!price||!per||n==='__proto__')return say('이름, 개수, 가격을 모두 입력해 주세요.');
   db.prices[n]={cat:c,price,per};
   db.items.forEach(i=>{if(i.name===n&&i.state==='sale'){if(i.qty%per===0)i.price=i.qty/per*price;i.cat=c}});
+  (db.wants||[]).forEach(w=>{if(w.name===n&&w.qty%per===0){w.price=w.qty/per*price;db.chats.forEach(r=>{if(r.item===w.id)delete r.deal})}});
   say('가격을 저장했어요.');return save();
 }
 function plist(){
@@ -394,11 +474,11 @@ function buy(id){
   say('게임에서 아이템을 받은 뒤 "내 거래"에서 확인해 주세요.');return save();
 }
 function confirmGet(id){
-  const i=find(id);i.state='done';db.users[i.seller].m+=i.price;
+  const i=find(id);delete i.report;i.state='done';db.users[i.seller].m+=i.price;
   log(i.seller,`${i.name} 판매, +${i.price} 마크`);say('거래가 끝났어요.');return save();
 }
 function refund(id){
-  const i=find(id);db.users[i.buyer].m+=i.price;
+  const i=find(id);delete i.report;db.users[i.buyer].m+=i.price;
   log(i.buyer,`${i.name} 환불, +${i.price} 마크`);
   const c=room(id,i.buyer);if(c)delete c.deal;i.price=i.list||i.price;i.state='sale';delete i.buyer;say('환불했어요.');return save();
 }
@@ -414,7 +494,7 @@ const st=(a,id,s)=>a.some(x=>x.id===id&&x.state===s);
 const CHECK={applyMine:id=>st(db.items,id,'sale'),buy:id=>st(db.items,id,'sale'),remove:id=>st(db.items,id,'sale'),confirmGet:id=>st(db.items,id,'hold'),
   refund:id=>st(db.items,id,'hold'),adminDel:id=>!!find(id),repay:id=>st(db.loans,id,'open'),
   loanAct:id=>st(db.loans,id,'wait'),buyAct:id=>st(db.buys,id,'wait')};
-['signUp','signIn','logout','sell','askLoan','loanAct','repay','askBuy','buyAct','give','take','adminDel','setPrice','remove','buy','confirmGet','refund','send','sendChat','offer','accept','applyMine','kick','addWant','dropWant','fulfill','sendHall'].forEach(name=>{
+['signUp','signIn','logout','sell','askLoan','loanAct','repay','askBuy','buyAct','give','take','adminDel','setPrice','remove','buy','confirmGet','refund','send','sendChat','offer','accept','applyMine','kick','addWant','dropWant','fulfill','sendHall','delLog','clearMine','delOne','delMsg','report','resolve'].forEach(name=>{
   const fn=window[name];
   window[name]=async(...a)=>{
     if(busy)return;busy=true;
