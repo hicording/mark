@@ -50,7 +50,7 @@ const CATS=['광물','무기·도구','블록','음식','기타'];
 let db={me:'스티브',users:{'스티브':{m:0},'알렉스':{m:0}},
   items:[{id:1,name:'다이아몬드',qty:5,price:300,cat:'광물',seller:'알렉스',state:'sale'}],log:[]};
 const FRESH=JSON.stringify({...db,users:{},items:[],me:''});db=JSON.parse(FRESH);
-const PIN='taller'; // 제작자 비밀번호: 원하는 값으로 바꾸세요
+const PIN='1234'; // 제작자 비밀번호: 원하는 값으로 바꾸세요
 const PRICES={'다이아몬드':{cat:'광물',price:60},'철 주괴':{cat:'광물',price:10},'빵':{cat:'음식',price:3}};
 const RATE=10; // 대출 이자(%)
 let admin=false, pq='', pcatF='전체';
@@ -65,11 +65,14 @@ const opts=(a,sel)=>a.map(x=>`<option ${x===sel?'selected':''}>${esc(x)}</option
 let sb, ver=-1, busy=false;
 // 서버 내용을 가져옵니다. 로그인한 사람(me)은 이 폰에만 저장해요.
 async function load(){
+  // 번호만 먼저 확인하고, 바뀌었을 때만 전체를 받아서 전송량을 아껴요.
+  const head=await sb.from('market').select('ver').eq('id',1).single();
+  if(!head.error&&head.data.ver===ver)return false;
   const {data,error}=await sb.from('market').select('data,ver').eq('id',1).single();
   if(error){say('서버에 연결하지 못했어요: '+error.message);return null}
   if(data.ver===ver)return false;
   const me0=db.me;ver=data.ver;
-  db={...JSON.parse(FRESH),prices:{...PRICES},loans:[],buys:[],chats:[],wants:[],hall:[],...data.data,me:me0};
+  db={...JSON.parse(FRESH),prices:{...PRICES},loans:[],buys:[],chats:[],wants:[],hall:[],jobs:[],...data.data,me:me0};
   prune();
   if(db.me&&!db.users[db.me]){db.me='';admin=false}
   return true;
@@ -77,6 +80,7 @@ async function load(){
 async function save(){
   try{localStorage.setItem(KEY,db.me)}catch(e){}
   render();
+  db.log=db.log.slice(0,500);
   const {me:_,...shared}=db;
   const {data,error}=await sb.from('market').update({data:shared,ver:ver+1}).eq('id',1).eq('ver',ver).select('ver');
   if(!error&&data.length){ver++;return}
@@ -93,10 +97,12 @@ function render(){
     return;
   }
   $('money').textContent=me().m.toLocaleString()+' 마크';
-  $('nav').innerHTML=['시장','삽니다','대화','판매 등록','내 거래','지갑','은행','가격 설정'].map(t=>
+  $('nav').innerHTML=['시장','삽니다','구인구직','대화','판매 등록','내 거래','지갑','은행','가격 설정'].map(t=>
     `<button class="${t===tab?'on':''}" onclick="go('${t}')">${t}</button>`).join('');
   const v=$('view');
-  if(tab==='삽니다'){
+  if(tab==='구인구직'){
+    jobView(v);
+  }else if(tab==='삽니다'){
     wantView(v);
   }else if(tab==='대화'){
     chatView(v);
@@ -116,7 +122,7 @@ function render(){
       <select id="pcat" aria-label="분류">${opts(CATS)}</select>
       <input id="pper" type="number" min="1" placeholder="몇 개당">
       <input id="pprice" type="number" min="1" placeholder="얼마(마크)">
-      <button class="go" onclick="setPrice()">저장하기</button></div><p>같은 이름으로 저장하면 가격이 바뀌어요. 제작자 모드에서는 시장의 판매글을 삭제할 수 있어요.</p><button onclick="admin=false;render()">제작자 모드 끄기</button><div class="row"><select id="gto" aria-label="지급할 플레이어">${opts(Object.keys(db.users),db.me)}</select><input id="gamt" type="number" min="1" placeholder="지급·회수할 마크"><button onclick="give()">마크 지급</button><button onclick="take()">마크 회수</button><button onclick="askKick()">탈퇴시키기</button></div>`
+      <button class="go" onclick="setPrice()">저장하기</button></div><p>같은 이름으로 저장하면 가격이 바뀌어요. 제작자 모드에서는 시장의 판매글을 삭제할 수 있어요.</p><button onclick="admin=false;render()">제작자 모드 끄기</button><div class="row"><select id="gto" aria-label="지급할 플레이어">${opts(Object.keys(db.users),db.me)}</select><input id="gamt" type="number" min="1" placeholder="지급·회수할 마크"><button onclick="give()">마크 지급</button><button onclick="take()">마크 회수</button><button onclick="askKick()">탈퇴시키기</button><input id="gall" type="number" min="1" placeholder="1인당 지원금"><button class="go" onclick="askGrant()">모두에게 지원금</button></div>`
       :`<div class="row"><input id="pin" type="password" placeholder="제작자 비밀번호"><button onclick="login()">들어가기</button></div>`;
     v.innerHTML+=`<h3>가격표</h3><div class="row"><input id="pq" placeholder="가격 검색 (아이템 이름)" value="${esc(pq)}" oninput="pq=this.value;plist()">
       <select aria-label="가격표 분류" onchange="pcatF=this.value;plist()">${opts(['전체',...CATS],pcatF)}</select></div><div id="plist"></div>`;
@@ -174,6 +180,11 @@ function kick(n){
   db.chats=(db.chats||[]).filter(c=>c.buyer!==n&&ids.has(c.item));
   db.loans=db.loans.filter(l=>l.who!==n);db.buys=db.buys.filter(b=>b.who!==n);
   db.log=db.log.filter(l=>l.who!==n);
+  db.jobs=(db.jobs||[]).filter(j=>{
+    if(j.by===n){dropPic(j);return false}
+    if(j.worker===n&&j.state!=='done'){dropPic(j);delete j.worker;j.state='open'}
+    return true;
+  });
   delete db.users[n];say(n+'님을 탈퇴시켰어요.');return save();
 }
 function wantView(v){
@@ -302,6 +313,99 @@ function reopen(){
   const i=cur&&find(cur.item),c=cur&&room(cur.item,cur.buyer);
   if(!i||!c||(db.me!==cur.buyer&&db.me!==i.seller))return;
   delete c.closed;post('대화를 다시 시작했어요.');say('');return save();
+}
+const pics={};
+const job=id=>(db.jobs||[]).find(j=>j.id===id);
+function jobView(v){
+  const st={open:'일할 사람 구함',doing:'일하는 중',review:'사진 확인 중',done:'완료'};
+  v.innerHTML=`<h3>일거리 올리기</h3><div class="row"><input id="jt" placeholder="할 일 (예: 집 짓기)" maxlength="60"><input id="jp" type="number" min="1" placeholder="급여(마크)">${admin?'<label><input type="checkbox" id="jbank"> 은행에서 지급</label>':''}<button class="go" onclick="addJob()">올리기</button></div>`
+  +((db.jobs||[]).slice().reverse().filter(j=>!(j.hid||[]).includes(db.me)).map(j=>{
+    const boss=j.by===db.me||admin,mine=j.worker===db.me;
+    let b='';
+    if(j.state==='open')b=(j.by!==db.me?`<button class="go" onclick="takeJob(${j.id})">일할게요</button>`:'')+(boss?`<button onclick="askDrop(${j.id})">취소</button>`:'');
+    if(j.state==='doing'){
+      if(mine)b=`<label>완료 사진 첨부 <input type="file" accept="image/*" onchange="upload(${j.id},this)"></label><button onclick="quitJob(${j.id})">포기</button>`;
+      if(admin)b+=`<button onclick="askDrop(${j.id})">일 취소</button>`;
+    }
+    if(j.photo&&(boss||mine))b+=pics[j.photo]?`<img src="${pics[j.photo]}" alt="완료 사진" style="max-width:100%">`:`<button onclick="showPic(${j.photo})">사진 보기</button>`;
+    if(j.state==='review'&&boss)b+=`<button class="go" onclick="askPay(${j.id})">확인하고 지급</button><button onclick="redo(${j.id})">다시 해주세요</button>`;
+    if(j.state==='done'&&(j.by===db.me||mine))b+=`<button onclick="hideJob(${j.id})">삭제</button>`;
+    return `<div class="item"><div><b>${esc(j.title)}</b><small>${j.bank?'은행':esc(j.by)} / ${j.pay} 마크 / ${st[j.state]}${j.worker?' / 일꾼 '+esc(j.worker):''}</small></div>${b}</div>`;
+  }).join('')||'<p>아직 일거리가 없어요.</p>');
+}
+function addJob(){
+  const title=$('jt').value.trim(),pay=int('jp'),bank=admin&&$('jbank').checked,u=db.users[db.me];
+  if(!u||!title||!pay)return say('할 일과 급여를 입력해 주세요.');
+  if(!bank){if(u.m<pay)return say('마크가 부족해요.');u.m-=pay;log(db.me,`일거리 급여 맡김 -${pay} 마크`)}
+  db.jobs.push({id:Date.now(),by:db.me,bank,title,pay,state:'open'});say('일거리를 올렸어요.');return save();
+}
+function takeJob(id){
+  const j=job(id);
+  if(!j||j.state!=='open'||j.by===db.me||!db.users[db.me])return say('맡을 수 없는 일이에요.');
+  j.worker=db.me;j.state='doing';say('일을 맡았어요. 끝나면 사진을 첨부해 주세요.');return save();
+}
+function quitJob(id){
+  const j=job(id);
+  if(!j||j.state!=='doing'||j.worker!==db.me)return;
+  delete j.worker;j.state='open';say('일을 포기했어요.');return save();
+}
+async function upload(id,input){
+  const f=input.files[0];if(!f)return;
+  say('사진 올리는 중이에요.');
+  try{
+    const bmp=await createImageBitmap(f),r=Math.min(1,800/Math.max(bmp.width,bmp.height));
+    const c=document.createElement('canvas');c.width=bmp.width*r;c.height=bmp.height*r;
+    c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
+    const img=c.toDataURL('image/jpeg',0.6),pid=Date.now();
+    const {error}=await sb.from('photos').insert({id:pid,img});
+    if(error)return say('사진을 올리지 못했어요: '+error.message);
+    pics[pid]=img;input.value='';submitJob(id,pid);
+  }catch(e){say('이 사진은 열 수 없어요. JPG나 PNG로 해주세요.')}
+}
+function submitJob(id,pid){
+  const j=job(id);
+  if(!j||j.state!=='doing'||j.worker!==db.me)return say('제출할 수 없는 일이에요.');
+  j.photo=pid;j.state='review';say('사진을 보냈어요. 확인을 기다려 주세요.');return save();
+}
+async function showPic(pid){
+  const {data,error}=await sb.from('photos').select('img').eq('id',pid).single();
+  if(error||!data.img.startsWith('data:image/jpeg;base64,')||/["<>]/.test(data.img))return say('사진을 불러오지 못했어요.');
+  pics[pid]=data.img;render();
+}
+const dropPic=j=>{if(j.photo)sb.from('photos').delete().eq('id',j.photo).then(()=>{});delete j.photo};
+function askPay(id){if(confirm('사진을 확인했나요? 급여를 지급하면 취소할 수 없어요.'))payJob(id)}
+function payJob(id){
+  const j=job(id);
+  if(!j||j.state!=='review'||(j.by!==db.me&&!admin)||!db.users[j.worker])return say('이미 처리된 일이에요.');
+  db.users[j.worker].m+=j.pay;log(j.worker,`일한 급여 +${j.pay} 마크 (${j.title})`);
+  dropPic(j);j.state='done';say('급여를 지급했어요.');return save();
+}
+function redo(id){
+  const j=job(id);
+  if(!j||j.state!=='review'||(j.by!==db.me&&!admin))return;
+  dropPic(j);j.state='doing';log(j.worker,`다시 해달라는 요청: ${j.title}`);say('다시 해달라고 했어요.');return save();
+}
+function askDrop(id){if(confirm('이 일거리를 취소할까요?'))dropJob(id)}
+function dropJob(id){
+  const j=job(id);
+  if(!j||!(admin||(j.by===db.me&&j.state==='open'))||!['open','doing'].includes(j.state))return say('취소할 수 없어요.');
+  if(!j.bank&&db.users[j.by]){db.users[j.by].m+=j.pay;log(j.by,`일거리 취소, 환불 +${j.pay} 마크`)}
+  db.jobs=db.jobs.filter(x=>x!==j);say('취소했어요.');return save();
+}
+function hideJob(id){
+  const j=job(id);
+  if(!j||j.state!=='done')return;
+  j.hid=[...(j.hid||[]),db.me];say('삭제했어요.');return save();
+}
+function askGrant(){
+  const a=int('gall');
+  if(!a)return say('1인당 지원금을 입력해 주세요.');
+  if(confirm(`모든 사람(${Object.keys(db.users).length}명)에게 ${a} 마크씩 줄까요?`))grantAll(a);
+}
+function grantAll(a){
+  if(!admin)return say('제작자만 할 수 있어요.');
+  Object.keys(db.users).forEach(n=>{db.users[n].m+=a;log(n,`지원금 +${a} 마크`)});
+  say(`모두에게 ${a} 마크씩 지급했어요.`);return save();
 }
 function go(t){tab=t;cur=null;say('');render()}
 // 대화·흥정: 판매글 하나 + 구매 희망자 한 명 = 대화방 하나
@@ -506,7 +610,7 @@ const st=(a,id,s)=>a.some(x=>x.id===id&&x.state===s);
 const CHECK={applyMine:id=>st(db.items,id,'sale'),buy:id=>st(db.items,id,'sale'),remove:id=>st(db.items,id,'sale'),confirmGet:id=>st(db.items,id,'hold'),
   refund:id=>st(db.items,id,'hold'),adminDel:id=>!!find(id),repay:id=>st(db.loans,id,'open'),
   loanAct:id=>st(db.loans,id,'wait'),buyAct:id=>st(db.buys,id,'wait')};
-['signUp','signIn','logout','sell','askLoan','loanAct','repay','askBuy','buyAct','give','take','adminDel','setPrice','remove','buy','confirmGet','refund','send','sendChat','offer','accept','applyMine','kick','addWant','dropWant','fulfill','sendHall','delLog','clearMine','delOne','delMsg','report','resolve','closeTalk','reopen'].forEach(name=>{
+['signUp','signIn','logout','sell','askLoan','loanAct','repay','askBuy','buyAct','give','take','adminDel','setPrice','remove','buy','confirmGet','refund','send','sendChat','offer','accept','applyMine','kick','addWant','dropWant','fulfill','sendHall','delLog','clearMine','delOne','delMsg','report','resolve','closeTalk','reopen','addJob','takeJob','quitJob','submitJob','payJob','redo','dropJob','hideJob','grantAll'].forEach(name=>{
   const fn=window[name];
   window[name]=async(...a)=>{
     if(busy)return;busy=true;
@@ -521,6 +625,7 @@ const CHECK={applyMine:id=>st(db.items,id,'sale'),buy:id=>st(db.items,id,'sale')
 });
 // 3초마다 새 내용 확인 (입력 중일 때는 기다려요)
 async function tick(){
+  if(document.hidden)return;
   const typing=[...document.querySelectorAll('#view input')].some(i=>i.id!=='q'&&i.id!=='pq'&&i.value!==i.defaultValue)
     ||/INPUT|SELECT/.test(document.activeElement.tagName);
   if(busy)return;
