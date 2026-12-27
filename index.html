@@ -50,7 +50,7 @@ const CATS=['광물','무기·도구','블록','음식','기타'];
 let db={me:'스티브',users:{'스티브':{m:0},'알렉스':{m:0}},
   items:[{id:1,name:'다이아몬드',qty:5,price:300,cat:'광물',seller:'알렉스',state:'sale'}],log:[]};
 const FRESH=JSON.stringify({...db,users:{},items:[],me:''});db=JSON.parse(FRESH);
-const PIN='taller'; // 제작자 비밀번호: 원하는 값으로 바꾸세요
+const PIN='1234'; // 제작자 비밀번호: 원하는 값으로 바꾸세요
 const PRICES={'다이아몬드':{cat:'광물',price:60},'철 주괴':{cat:'광물',price:10},'빵':{cat:'음식',price:3}};
 const RATE=10; // 대출 이자(%)
 let admin=false, pq='', pcatF='전체';
@@ -508,7 +508,7 @@ function bank(v){
     b.state==='wait'&&admin?`<button class="go" onclick="buyAct(${b.id},true)">아이템 받고 지급</button><button onclick="buyAct(${b.id},false)">거절</button>`:ended(b)?`<button onclick="askOne('buy',${b.id})">삭제</button>`:'')).join('');
   v.innerHTML=(admin?'<p><b>은행 관리 중</b> (제작자)</p>':`<div class="row"><input id="pin" type="password" placeholder="제작자 비밀번호"><button onclick="login()">은행 관리</button></div>`)
    +(admin?reports():'')+`<h3>대출 (이자 ${RATE}%)</h3><div class="row"><input id="lamt" type="number" min="1" placeholder="빌릴 마크"><button class="go" onclick="askLoan()">대출 신청</button></div>${loans}
-   <h3>은행 매입 (수수료 10%)</h3>`+(names.length?`<div class="row"><select id="bname" aria-label="팔 아이템">${names.map(n=>`<option value="${esc(n)}">${esc(n)} (${db.prices[n].per||1}개당 ${db.prices[n].price} 마크)</option>`).join('')}</select><input id="bqty" type="number" min="1" placeholder="개수"><button class="go" onclick="askBuy()">매입 신청</button></div>`:'<p>매입하는 아이템이 아직 없어요.</p>')+buys;
+   <h3>은행 매입 (수수료 10%)</h3><div class="row"><select id="bname" aria-label="팔 아이템" onchange="$('bfree').style.display=this.value?'none':''"><option value="">직접 입력 (내가 가격 정하기)</option>${names.map(n=>`<option value="${esc(n)}">${esc(n)} (${db.prices[n].per||1}개당 ${db.prices[n].price} 마크)</option>`).join('')}</select><span class="row" id="bfree"><input id="bitem" placeholder="아이템 이름" maxlength="30"><input id="bprice" type="number" min="1" placeholder="받고 싶은 총 가격"></span><input id="bqty" type="number" min="1" placeholder="개수"><button class="go" onclick="askBuy()">매입 신청</button></div>`+buys;
 }
 function askLoan(){
   const a=int('lamt');
@@ -528,9 +528,14 @@ function repay(id){
   log(db.me,`대출 상환 -${a} 마크`);say(l.due?'일부를 갚았어요.':'대출을 모두 갚았어요.');return save();
 }
 function askBuy(){
-  const name=$('bname').value,p=db.prices[name],qty=int('bqty'),per=p.per||1;
-  if(!qty||qty%per)return say(`개수는 ${per}개 단위로 입력해 주세요.`);
-  db.buys.push({id:Date.now(),who:db.me,name,qty,price:Math.round(qty/per*p.price*9/10),state:'wait'});say('매입을 신청했어요. 게임에서 아이템을 제작자에게 전달해 주세요.');return save();
+  const pick=$('bname').value,qty=int('bqty');
+  const p=pick?db.prices[pick]:null,per=p?p.per||1:1;
+  const name=pick||$('bitem').value.trim(),ask=p?0:int('bprice');
+  if(!db.users[db.me]||!name||!qty||(!p&&!ask))return say('아이템, 개수, 가격을 모두 입력해 주세요.');
+  if(qty%per)return say(`개수는 ${per}개 단위로 입력해 주세요.`);
+  const price=Math.round((p?qty/per*p.price:ask)*9/10);
+  db.buys.push({id:Date.now(),who:db.me,name,qty,price,state:'wait'});
+  say(`매입을 신청했어요. 승인되면 ${price} 마크를 받아요.`);return save();
 }
 function buyAct(id,ok){
   const b=db.buys.find(x=>x.id===id);b.state=ok?'done':'no';
