@@ -50,9 +50,11 @@ const CATS=['광물','무기·도구','블록','음식','기타'];
 let db={me:'스티브',users:{'스티브':{m:0},'알렉스':{m:0}},
   items:[{id:1,name:'다이아몬드',qty:5,price:300,cat:'광물',seller:'알렉스',state:'sale'}],log:[]};
 const FRESH=JSON.stringify({...db,users:{},items:[],me:''});db=JSON.parse(FRESH);
-const PIN='taller'; // 제작자 비밀번호: 원하는 값으로 바꾸세요
+const PIN='1234'; // 제작자 비밀번호: 원하는 값으로 바꾸세요
 const PRICES={'다이아몬드':{cat:'광물',price:60},'철 주괴':{cat:'광물',price:10},'빵':{cat:'음식',price:3}};
 const RATE=10; // 대출 이자(%)
+const MAX_RATE=20; // 빌릴 때 이자를 포함한 최대 이자(%)
+const WEEK_RATE=1; // 하루가 지날 때마다 더하는 이자(원금의 %)
 let admin=false, pq='', pcatF='전체';
 let tab='시장', q='', cat='전체';
 const $=id=>document.getElementById(id);
@@ -249,7 +251,16 @@ function clearMine(){
   say('끝난 내역을 삭제했어요.');return save();
 }
 // 메시지는 7일이 지나면 지워져요. 날짜가 없는 예전 메시지는 12월 25일 것으로 봐요.
+// 승인 후 하루마다 원금의 WEEK_RATE%가 빚에 더해져요 (최대 MAX_RATE%).
+function accrue(){
+  (db.loans||[]).forEach(l=>{
+    if(l.state!=='open'||!l.at)return;
+    const w=Math.floor((Date.now()-l.at)/86400000),done=l.weeks||0;
+    if(w>done){const f=n=>Math.ceil(l.amt*Math.min(WEEK_RATE*n,MAX_RATE-RATE)/100);l.due+=f(w)-f(done);l.weeks=w}
+  });
+}
 function prune(){
+  accrue();
   const old=Date.now()-7*24*60*60*1000;
   const fresh=a=>a.filter(m=>(m.at=m.at||Date.parse('2026-12-25T00:00:00+09:00'))>old);
   db.hall=fresh(db.hall||[]);(db.chats||[]).forEach(c=>c.msgs=fresh(c.msgs));
@@ -281,7 +292,7 @@ function askSend(){
   if(confirm(`${to}님에게 ${a} 마크를 보낼까요? 보내면 취소할 수 없어요.`))send();
 }
 function reports(){
-  return '<button onclick="askWipe()">끝난 매입 내역 모두 삭제</button><h3>못 받았다는 신고</h3>'+(db.items.filter(i=>i.state==='hold'&&i.report).map(i=>`<div class="item"><div><b>${esc(i.name)} × ${i.qty}</b><small>구매 ${esc(i.buyer)} / 판매 ${esc(i.seller)} / ${i.price} 마크</small></div><button onclick="askResolve(${i.id},true)">구매자에게 환불</button><button onclick="askResolve(${i.id},false)">판매자에게 지급</button></div>`).join('')||'<p>신고가 없어요.</p>');
+  return wallets()+'<button onclick="askWipe()">끝난 매입 내역 모두 삭제</button><h3>못 받았다는 신고</h3>'+(db.items.filter(i=>i.state==='hold'&&i.report).map(i=>`<div class="item"><div><b>${esc(i.name)} × ${i.qty}</b><small>구매 ${esc(i.buyer)} / 판매 ${esc(i.seller)} / ${i.price} 마크</small></div><button onclick="askResolve(${i.id},true)">구매자에게 환불</button><button onclick="askResolve(${i.id},false)">판매자에게 지급</button></div>`).join('')||'<p>신고가 없어요.</p>');
 }
 function askReport(id){if(confirm('아이템을 못 받았다고 제작자에게 신고할까요?'))report(id)}
 function report(id){
@@ -412,6 +423,49 @@ function wipeBuys(){
   if(!admin)return say('제작자만 할 수 있어요.');
   db.buys=db.buys.filter(b=>b.state==='wait');say('매입 내역을 삭제했어요.');return save();
 }
+const FORCE_DAYS=5; // 최대 이자가 된 뒤 강제 상환까지 기다리는 날
+const loanDays=l=>l.at?(Date.now()-l.at)/86400000:0;
+const capDays=()=>Math.ceil((MAX_RATE-RATE)/WEEK_RATE);
+const capped=l=>l.state==='open'&&!!l.at&&loanDays(l)>=capDays();
+const forceable=l=>capped(l)&&loanDays(l)>=capDays()+FORCE_DAYS;
+function wallets(){
+  accrue();
+  return '<h3>플레이어 마크</h3>'+Object.keys(db.users).map(n=>{
+    const open=db.loans.filter(l=>l.who===n&&l.state==='open');
+    const debt=open.reduce((t,l)=>t+l.due,0);
+    return `<div class="item"><div><b>${esc(n)}</b><small>보유 ${db.users[n].m} 마크${debt?` / 빚 ${debt} 마크`:''}${open.some(capped)?' / 새 대출 금지':''}</small></div>`
+      +open.filter(forceable).map(l=>`<input id="fc${l.id}" type="number" min="1" placeholder="뺄 마크 (빚 ${l.due})"><button onclick="askForce(${l.id})">빚 갚게 빼기</button>`).join('')+'</div>';
+  }).join('');
+}
+function askForce(id){
+  const l=db.loans.find(x=>x.id===id),a=int('fc'+id);
+  if(!l||!a)return say('뺄 마크를 입력해 주세요.');
+  if(confirm(`${l.who}님에게서 ${a} 마크를 빼서 빚을 갚을까요?`))forcePay(id,a);
+}
+function forcePay(id,a){
+  accrue();
+  const l=db.loans.find(x=>x.id===id),u=l&&db.users[l.who];
+  if(!admin||!u||!forceable(l))return say('아직 뺄 수 없는 대출이에요.');
+  const n=Math.min(a,u.m,l.due);
+  if(n<=0)return say('뺄 마크가 없어요.');
+  u.m-=n;l.due-=n;if(!l.due)l.state='done';
+  log(l.who,`대출 강제 상환 -${n} 마크`);say(`${n} 마크를 빼서 빚을 갚았어요.`);return save();
+}
+// 빚이 남아 있는 동안 모든 탭 위에 안내문을 보여 줘요.
+function notice(){
+  let el=$('debt');
+  if(!el){el=document.createElement('div');el.id='debt';el.style.cssText='margin:8px 0;padding:10px;border:2px solid #b00020;background:#ffe5e5;color:#7a0016;font-weight:bold';$('view').before(el)}
+  const open=db.users[db.me]?(db.loans||[]).filter(l=>l.who===db.me&&l.state==='open'):[];
+  el.style.display=open.length?'':'none';
+  if(!open.length)return;
+  const sum=open.reduce((t,l)=>t+l.due,0);
+  const left=Math.min(...open.map(l=>l.at?Math.ceil(capDays()+FORCE_DAYS-loanDays(l)):Infinity));
+  el.textContent=`📢 갚아야 할 빚이 ${sum} 마크 있어요. 은행 탭에서 갚아 주세요.`
+    +(open.some(capped)?' 지금은 새 대출을 받을 수 없어요.':'')
+    +(left===Infinity?'':left>0?` ${left}일 뒤에는 제작자가 마크를 뺄 수 있어요.`:' 제작자가 마크를 뺄 수 있어요.');
+}
+const draw=render;
+render=function(...a){draw(...a);notice()};
 function go(t){tab=t;cur=null;say('');render()}
 // 대화·흥정: 판매글 하나 + 구매 희망자 한 명 = 대화방 하나
 let cur=null;
@@ -512,21 +566,24 @@ function bank(v){
   const buys=db.buys.filter(mine).reverse().map(b=>row(`<b>${esc(b.who)}</b> ${esc(b.name)} × ${b.qty}<small>${st[b.state]} / 매입가 ${b.price} 마크</small>`,
     b.state==='wait'&&admin?`<button class="go" onclick="buyAct(${b.id},true)">아이템 받고 지급</button><button onclick="buyAct(${b.id},false)">거절</button>`:ended(b)?`<button onclick="askOne('buy',${b.id})">삭제</button>`:'')).join('');
   v.innerHTML=(admin?'<p><b>은행 관리 중</b> (제작자)</p>':`<div class="row"><input id="pin" type="password" placeholder="제작자 비밀번호"><button onclick="login()">은행 관리</button></div>`)
-   +(admin?reports():'')+`<h3>대출 (이자 ${RATE}%)</h3><div class="row"><input id="lamt" type="number" min="1" placeholder="빌릴 마크"><button class="go" onclick="askLoan()">대출 신청</button></div>${loans}
+   +(admin?reports():'')+`<h3>대출 (이자 ${RATE}%, 하루마다 원금의 ${WEEK_RATE}% 추가, 최대 ${MAX_RATE}%)</h3><div class="row"><input id="lamt" type="number" min="1" placeholder="빌릴 마크"><button class="go" onclick="askLoan()">대출 신청</button></div>${loans}
    <h3>은행 매입 (수수료 10%)</h3><div class="row"><select id="bname" aria-label="팔 아이템" onchange="$('bfree').style.display=this.value?'none':''"><option value="">직접 입력 (내가 가격 정하기)</option>${names.map(n=>`<option value="${esc(n)}">${esc(n)} (${db.prices[n].per||1}개당 ${db.prices[n].price} 마크)</option>`).join('')}</select><span class="row" id="bfree"><input id="bitem" placeholder="아이템 이름" maxlength="30"><input id="bprice" type="number" min="1" placeholder="받고 싶은 총 가격"></span><input id="bqty" type="number" min="1" placeholder="개수"><button class="go" onclick="askBuy()">매입 신청</button></div>`+buys;
 }
 function askLoan(){
   const a=int('lamt');
   if(!a)return say('빌릴 마크를 입력해 주세요.');
   if(db.loans.some(l=>l.who===db.me&&(l.state==='wait'||l.state==='open')))return say('기존 대출을 먼저 끝내 주세요.');
+  accrue();
+  if(db.loans.some(l=>l.who===db.me&&capped(l)))return say('이자가 최대가 된 빚을 먼저 갚아야 새로 빌릴 수 있어요.');
   db.loans.push({id:Date.now(),who:db.me,amt:a,due:Math.ceil(a*(100+RATE)/100),state:'wait'});say('대출을 신청했어요.');return save();
 }
 function loanAct(id,ok){
-  const l=db.loans.find(x=>x.id===id);l.state=ok?'open':'no';
+  const l=db.loans.find(x=>x.id===id);l.state=ok?'open':'no';if(ok){l.at=Date.now();l.weeks=0}
   if(ok){db.users[l.who].m+=l.amt;log(l.who,`은행 대출 +${l.amt} 마크`)}
   say(ok?'대출을 승인했어요.':'거절했어요.');return save();
 }
 function repay(id){
+  accrue();
   const l=db.loans.find(x=>x.id===id),a=Math.min(int('pay'),l.due);
   if(!a||a>me().m)return say('갚을 금액(잔액 이하)을 확인해 주세요.');
   me().m-=a;l.due-=a;if(!l.due)l.state='done';
@@ -620,7 +677,7 @@ const st=(a,id,s)=>a.some(x=>x.id===id&&x.state===s);
 const CHECK={applyMine:id=>st(db.items,id,'sale'),buy:id=>st(db.items,id,'sale'),remove:id=>st(db.items,id,'sale'),confirmGet:id=>st(db.items,id,'hold'),
   refund:id=>st(db.items,id,'hold'),adminDel:id=>!!find(id),repay:id=>st(db.loans,id,'open'),
   loanAct:id=>st(db.loans,id,'wait'),buyAct:id=>st(db.buys,id,'wait')};
-['signUp','signIn','logout','sell','askLoan','loanAct','repay','askBuy','buyAct','give','take','adminDel','setPrice','remove','buy','confirmGet','refund','send','sendChat','offer','accept','applyMine','kick','addWant','dropWant','fulfill','sendHall','delLog','clearMine','delOne','delMsg','report','resolve','closeTalk','reopen','addJob','takeJob','quitJob','submitJob','payJob','redo','dropJob','hideJob','grantAll','wipeBuys'].forEach(name=>{
+['signUp','signIn','logout','sell','askLoan','loanAct','repay','askBuy','buyAct','give','take','adminDel','setPrice','remove','buy','confirmGet','refund','send','sendChat','offer','accept','applyMine','kick','addWant','dropWant','fulfill','sendHall','delLog','clearMine','delOne','delMsg','report','resolve','closeTalk','reopen','addJob','takeJob','quitJob','submitJob','payJob','redo','dropJob','hideJob','grantAll','wipeBuys','forcePay'].forEach(name=>{
   const fn=window[name];
   window[name]=async(...a)=>{
     if(busy)return;busy=true;
