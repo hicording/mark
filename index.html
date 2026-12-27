@@ -50,7 +50,7 @@ const CATS=['광물','무기·도구','블록','음식','기타'];
 let db={me:'스티브',users:{'스티브':{m:0},'알렉스':{m:0}},
   items:[{id:1,name:'다이아몬드',qty:5,price:300,cat:'광물',seller:'알렉스',state:'sale'}],log:[]};
 const FRESH=JSON.stringify({...db,users:{},items:[],me:''});db=JSON.parse(FRESH);
-const PIN='taller'; // 제작자 비밀번호: 원하는 값으로 바꾸세요
+const PIN='1234'; // 제작자 비밀번호: 원하는 값으로 바꾸세요
 const PRICES={'다이아몬드':{cat:'광물',price:60},'철 주괴':{cat:'광물',price:10},'빵':{cat:'음식',price:3}};
 const RATE=10; // 대출 이자(%)
 const MAX_RATE=20; // 빌릴 때 이자를 포함한 최대 이자(%)
@@ -434,7 +434,7 @@ function wallets(){
     const open=db.loans.filter(l=>l.who===n&&l.state==='open');
     const debt=open.reduce((t,l)=>t+l.due,0);
     return `<div class="item"><div><b>${esc(n)}</b><small>보유 ${db.users[n].m} 마크${debt?` / 빚 ${debt} 마크`:''}${open.some(capped)?' / 새 대출 금지':''}</small></div>`
-      +open.filter(forceable).map(l=>`<input id="fc${l.id}" type="number" min="1" placeholder="뺄 마크 (빚 ${l.due})"><button onclick="askForce(${l.id})">빚 갚게 빼기</button>`).join('')+'</div>';
+      +open.filter(forceable).map(l=>`<input id="fc${l.id}" type="number" min="1" placeholder="뺄 마크 (빚 ${l.due})"><button onclick="askForce(${l.id})">강제 상환</button>`).join('')+'</div>';
   }).join('');
 }
 function askForce(id){
@@ -462,7 +462,7 @@ function notice(){
   const left=Math.min(...open.map(l=>l.at?Math.ceil(capDays()+FORCE_DAYS-loanDays(l)):Infinity));
   el.textContent=`📢 갚아야 할 빚이 ${sum} 마크 있어요. 은행 탭에서 갚아 주세요.`
     +(open.some(capped)?' 지금은 새 대출을 받을 수 없어요.':'')
-    +(left===Infinity?'':left>0?` ${left}일 뒤에는 제작자가 마크를 뺄 수 있어요.`:' 제작자가 마크를 뺄 수 있어요.');
+    +(!open.some(capped)?'':left>0?` ${left}일 뒤 강제 상환 대상이 돼요.`:' 강제 상환 대상이에요.');
 }
 const draw=render;
 render=function(...a){draw(...a);notice()};
